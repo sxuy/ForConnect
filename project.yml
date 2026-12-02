@@ -1,0 +1,303 @@
+name: ForConnect
+configFiles:
+  Debug: Config/Build.xcconfig
+  Release: Config/Build.xcconfig
+options:
+  settingPresets: none
+  postGenCommand: python3 Scripts/fix-local-package-references.py
+  bundleIdPrefix: org.forconnect.app
+  deploymentTarget:
+    macOS: '15.0'
+    iOS: '18.0'
+  createIntermediateGroups: true
+settings:
+  base:
+    PRODUCT_NAME: $(TARGET_NAME)
+    PRODUCT_MODULE_NAME: $(PRODUCT_NAME:c99extidentifier)
+    CLANG_ENABLE_MODULES: true
+    CLANG_ENABLE_OBJC_ARC: true
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
+    ALWAYS_SEARCH_USER_PATHS: false
+    ARCHS: arm64
+    SWIFT_VERSION: '5.0'
+    SWIFT_STRICT_CONCURRENCY: targeted
+    MARKETING_VERSION: 1.0.0
+    CURRENT_PROJECT_VERSION: '5'
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: true
+    SWIFT_EMIT_LOC_STRINGS: true
+  configs:
+    Debug:
+      FC_APS_ENVIRONMENT: development
+      SWIFT_OPTIMIZATION_LEVEL: -Onone
+      GCC_OPTIMIZATION_LEVEL: '0'
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+      ENABLE_TESTABILITY: true
+      ONLY_ACTIVE_ARCH: true
+      DEBUG_INFORMATION_FORMAT: dwarf
+    Release:
+      FC_APS_ENVIRONMENT: production
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      DEPLOYMENT_POSTPROCESSING: true
+      STRIP_INSTALLED_PRODUCT: true
+      STRIP_STYLE: debugging
+packages:
+  ForConnectCore:
+    path: Packages/ForConnectCore
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 156.0.0
+targets:
+  ForConnectAuthorization:
+    type: bundle
+    productName: ForConnectAuthorization
+    platform: macOS
+    sources:
+    - Native/AuthorizationPlugin
+    settings:
+      base:
+        PRODUCT_NAME: ForConnectAuthorization
+        ARCHS: $(ARCHS_STANDARD)
+        PRODUCT_BUNDLE_IDENTIFIER: org.forconnect.app.authorization
+        GENERATE_INFOPLIST_FILE: true
+        ENABLE_HARDENED_RUNTIME: true
+        WRAPPER_EXTENSION: bundle
+        OTHER_LDFLAGS: $(inherited) -framework Security -framework Foundation -framework SystemConfiguration -lbsm
+  ForConnectLockedUseService:
+    type: tool
+    productName: ForConnectLockedUseService
+    platform: macOS
+    sources:
+    - Tools/LockedUseService
+    - Native/LockedUse/LockedUseSystem.swift
+    - Apps/Shared/LockedUseServiceProtocol.swift
+    - Apps/Shared/HelperSigning.swift
+    dependencies:
+    - package: ForConnectCore
+    settings:
+      base:
+        PRODUCT_NAME: ForConnectLockedUseService
+        ARCHS: $(ARCHS_STANDARD)
+        PRODUCT_BUNDLE_IDENTIFIER: org.forconnect.app.locked-use
+        GENERATE_INFOPLIST_FILE: true
+        CREATE_INFOPLIST_SECTION_IN_BINARY: true
+        ENABLE_HARDENED_RUNTIME: true
+  ForConnectPrivacyGuard:
+    type: tool
+    productName: ForConnectPrivacyGuard
+    platform: macOS
+    sources:
+    - Tools/PrivacyGuard
+    - Native/LockedUse
+    - Apps/Shared/LockedUseServiceProtocol.swift
+    - Apps/Shared/HelperSigning.swift
+    dependencies:
+    - package: ForConnectCore
+    settings:
+      base:
+        PRODUCT_NAME: ForConnectPrivacyGuard
+        ARCHS: $(ARCHS_STANDARD)
+        PRODUCT_BUNDLE_IDENTIFIER: org.forconnect.app.privacy-guard
+        GENERATE_INFOPLIST_FILE: true
+        CREATE_INFOPLIST_SECTION_IN_BINARY: true
+        ENABLE_HARDENED_RUNTIME: true
+  ForConnectClientTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+    - TestsNative/Client
+    dependencies:
+    - target: ForConnectClient
+    - package: ForConnectCore
+    settings:
+      base:
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+        PRODUCT_BUNDLE_IDENTIFIER: org.forconnect.app.client.tests
+        GENERATE_INFOPLIST_FILE: true
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/ForConnectClient.app/ForConnectClient
+        BUNDLE_LOADER: $(TEST_HOST)
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @loader_path/Frameworks
+  ForConnectHost:
+    type: application
+    productName: ForConnectHost
+    platform: macOS
+    postBuildScripts:
+    - name: Build terminal helper
+      script: bash "$SRCROOT/Scripts/embed-terminal.sh"
+      basedOnDependencyAnalysis: false
+    sources:
+    - path: Config/PrivacyInfo.xcprivacy
+      buildPhase: resources
+    - Apps/Host
+    - Apps/Shared
+    - Native/DisplayBridge
+    - Native/LockedUse
+    - path: Config/LockedUseCompatibility.json
+      buildPhase: resources
+    - path: Config/org.forconnect.app.locked-use.plist
+      buildPhase:
+        copyFiles:
+          destination: wrapper
+          subpath: Contents/Library/LaunchDaemons
+    - Native/AudioBridge
+    - path: Licenses
+      buildPhase: resources
+    - path: Config/org.forconnect.app.host.agent.plist
+      buildPhase:
+        copyFiles:
+          destination: wrapper
+          subpath: Contents/Library/LaunchAgents
+    dependencies:
+    - target: ForConnectAuthorization
+      embed: true
+      codeSign: true
+      copy:
+        destination: plugins
+    - target: ForConnectLockedUseService
+      embed: true
+      codeSign: true
+      copy:
+        destination: executables
+    - target: ForConnectPrivacyGuard
+      embed: true
+      codeSign: true
+      copy:
+        destination: executables
+    - package: ForConnectCore
+    - package: WebRTC
+    info:
+      path: Config/Host-Info.plist
+      properties:
+        UIDesignRequiresCompatibility: true
+        CFBundleDisplayName: ForConnect Host
+        CFBundleURLTypes:
+        - CFBundleURLName: org.forconnect.app.pair
+          CFBundleURLSchemes:
+          - forconnect
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSUIElement: true
+        FCUpdateProtocol: 1
+        NSScreenCaptureUsageDescription: 将你的 Mac 桌面和系统声音传送到已配对的 iPad 或 iPhone。
+        NSDocumentsFolderUsageDescription: 访问你选择的文稿目录项目，以便 Codex 在项目中处理聊天和电话任务。
+        NSDesktopFolderUsageDescription: 访问你选择的桌面目录项目，以便 Codex 在项目中处理聊天和电话任务。
+        NSDownloadsFolderUsageDescription: 访问你选择的下载目录项目，以便 Codex 在项目中处理聊天和电话任务。
+        NSLocalNetworkUsageDescription: 与已配对的设备建立直连。
+        FCServiceURL: $(FC_SERVICE_URL)
+    settings:
+      base:
+        PRODUCT_NAME: ForConnectHost
+        ENABLE_USER_SCRIPT_SANDBOXING: false
+        SDKROOT: macosx
+        ARCHS: $(ARCHS_STANDARD)
+        SUPPORTED_PLATFORMS: macosx
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../Frameworks
+        PRODUCT_BUNDLE_IDENTIFIER: org.forconnect.app.host
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Native/DisplayBridge/Host-Bridging-Header.h
+        ENABLE_HARDENED_RUNTIME: true
+        CODE_SIGN_ENTITLEMENTS: Config/Host.entitlements
+        COMBINE_HIDPI_IMAGES: true
+  ForConnectDesktopActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+    - path: Config/PrivacyInfo.xcprivacy
+      buildPhase: resources
+    - Apps/DesktopActivity
+    - Apps/LiveActivityShared
+    info:
+      path: Config/DesktopActivity-Info.plist
+      properties:
+        CFBundleDisplayName: ForConnect Desktop
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.forconnect.app.client.activity
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+        TARGETED_DEVICE_FAMILY: 1,2
+        APPLICATION_EXTENSION_API_ONLY: true
+        SKIP_INSTALL: true
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+  ForConnectClient:
+    type: application
+    platform: iOS
+    sources:
+    - path: Config/PrivacyInfo.xcprivacy
+      buildPhase: resources
+    - Apps/LiveActivityShared
+    - Apps/Client
+    - Apps/Shared
+    - path: Licenses
+      buildPhase: resources
+    dependencies:
+    - target: ForConnectDesktopActivity
+      embed: true
+    - package: ForConnectCore
+    - package: WebRTC
+    info:
+      path: Config/Client-Info.plist
+      properties:
+        UIDesignRequiresCompatibility: true
+        CFBundleDisplayName: ForConnect
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        FCKeychainGroup: $(AppIdentifierPrefix)org.forconnect.app.shared
+        CFBundleURLTypes:
+        - CFBundleURLName: org.forconnect.app.pair
+          CFBundleURLSchemes:
+          - forconnect
+        NSSpeechRecognitionUsageDescription: 实时语音服务不可用时，在设备上把你的语音转成项目消息。
+        NSMicrophoneUsageDescription: 在项目电话中将你的声音发送给所选项目的 Codex。
+        UIBackgroundModes:
+        - voip
+        - audio
+        FCPushEnvironment: $(FC_APS_ENVIRONMENT)
+        ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
+        NSFaceIDUsageDescription: 验证你的身份，以解锁并连接已授权的远端 Mac。
+        NSCameraUsageDescription: 扫描 Mac 上的二维码以配对你的主机。
+        NSPhotoLibraryUsageDescription: 在聊天中选择照片或视频发送给已配对的 Mac。
+        NSLocalNetworkUsageDescription: 与已配对的 Mac 建立直接远程连接。
+        UIApplicationSupportsIndirectInputEvents: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+        - UIInterfaceOrientationPortrait
+        - UIInterfaceOrientationLandscapeLeft
+        - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+        - UIInterfaceOrientationLandscapeLeft
+        - UIInterfaceOrientationLandscapeRight
+        - UIInterfaceOrientationPortrait
+        - UIInterfaceOrientationPortraitUpsideDown
+        FCServiceURL: $(FC_SERVICE_URL)
+    settings:
+      base:
+        ENABLE_USER_SCRIPT_SANDBOXING: false
+        SDKROOT: iphoneos
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks
+        PRODUCT_BUNDLE_IDENTIFIER: org.forconnect.app.client
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: Config/Client.entitlements
+        TARGETED_DEVICE_FAMILY: 1,2
+        SUPPORTS_MACCATALYST: false
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
+schemes:
+  ForConnectHost:
+    build:
+      targets:
+        ForConnectHost: all
+  ForConnectClient:
+    build:
+      targets:
+        ForConnectClient: all
+    test:
+      targets:
+      - ForConnectClientTests

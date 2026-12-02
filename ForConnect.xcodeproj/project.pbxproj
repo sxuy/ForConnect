@@ -1,0 +1,1463 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0022F6388A0635C080C0D0B5 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = AB978EC276E9A4B55FB22899 /* WebRTC */; };
+		00700E46CACEC4D94D8EE375 /* HostRealtimeVoiceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB6CA246B2AB2709C3CB665D /* HostRealtimeVoiceBridge.swift */; };
+		01049197F91ED991FC9EB59F /* NetworkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D4F719E36CAE7F1E3A39CD9 /* NetworkStatus.swift */; };
+		0120DC1DA157529314EEC019 /* ForConnectDesktopActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AFA2627EA5C289A1E9A5A4F6 /* ForConnectDesktopActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		01E11BB55347B51C5F942159 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC5B91E7870A627346AAC2B1 /* main.swift */; };
+		05E9E326C26F60389812CF2F /* RTCSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43F07E479346629231E7AE6F /* RTCSession.swift */; };
+		06EDAB0F2A6D7CC9139FE901 /* MacClipboardStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E2D4D842853DAB1E383C115 /* MacClipboardStream.swift */; };
+		0862D5E5DFF3CBE0339CC37A /* HelperSigning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 167719A06B699B66093E231D /* HelperSigning.swift */; };
+		0B588931388D0BA24DA19B55 /* ClientModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9071083E8D6C37AF122B223C /* ClientModel.swift */; };
+		0E5A5A6CEDCDE226F789FEA7 /* PairingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8CC1E1D40703F642FCDCF60 /* PairingTests.swift */; };
+		104F2815E8A64274A7222D46 /* RemotePlaybackAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56DC9119E5B3BB84ABFCD9C1 /* RemotePlaybackAudio.swift */; };
+		10615F26B3D3778702BC3822 /* ScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D228DB7DA47B5EF03A369365 /* ScreenCapture.swift */; };
+		131E6861A9F7880E728E6329 /* HostModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 236D7514D21181CD3C5403B1 /* HostModel.swift */; };
+		141E2465A00D7163C9333B8E /* NetworkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D4F719E36CAE7F1E3A39CD9 /* NetworkStatus.swift */; };
+		16428361D0460FE12F316336 /* HEVCCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3282A144A99F4C497E1D0E13 /* HEVCCodec.swift */; };
+		16566B7C5CA9778007653DDD /* HostInstanceLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = 604540916AFB13816D40F666 /* HostInstanceLease.swift */; };
+		1860F57C2C7A67FD17B240B5 /* LockedUseServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8BE9DC9F98D6D868D5AD7A0 /* LockedUseServiceProtocol.swift */; };
+		1929530D1CE869965C3BCAFE /* ProjectChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5B18B8CC8864D0F2D506E06 /* ProjectChat.swift */; };
+		20504CE7D382297DBDF49B84 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 659C6481D8F518337ECC1587 /* PrivacyInfo.xcprivacy */; };
+		21F06D0EB72D488ADD8A7106 /* LockedUseController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E55DD61A4D1D5EDBA8BFC0B7 /* LockedUseController.swift */; };
+		24E47B54C5C64D8F689C8141 /* RemoteTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0301D9C868981D9EFF588D6 /* RemoteTerminal.swift */; };
+		2584FE52EE6BA74013A2847C /* ForConnectCore in Frameworks */ = {isa = PBXBuildFile; productRef = EE1C3840004DC91319F2705F /* ForConnectCore */; };
+		292BCF68A29A33D99B15EB6D /* ForConnectCore in Frameworks */ = {isa = PBXBuildFile; productRef = 41AE96C08C718EA582339C34 /* ForConnectCore */; };
+		2AE3205D246D934ABD7F0D03 /* HelperSigning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 167719A06B699B66093E231D /* HelperSigning.swift */; };
+		2FFBD182D50074E985786CBB /* ChatHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E0B7A9AA1379880F5475895 /* ChatHistoryStore.swift */; };
+		30AAEC926E0923530E2C98CB /* CallLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 370A8CA7EC31FFF03DF22928 /* CallLog.swift */; };
+		33AC8BD513C040618DA9A8DC /* ForConnectCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5203E139539A28A7B2D0E970 /* ForConnectCore */; };
+		352A314A9E6FF3111AEE35A9 /* RelayTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 939F98B373DDF06CFDB18BEA /* RelayTransport.swift */; };
+		3C93289C7EC7B3B6AAFCED6B /* org.forconnect.app.locked-use.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 5210C7B8A15B97793266261E /* org.forconnect.app.locked-use.plist */; };
+		405693DC1411A30A2DA1A253 /* VoiceFloatingOrb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37FA118D3C2035FA8916DB76 /* VoiceFloatingOrb.swift */; };
+		43690E443895BF2373974714 /* LockedUseCompatibility.json in Resources */ = {isa = PBXBuildFile; fileRef = B69550B5DEE8362A20C36CC7 /* LockedUseCompatibility.json */; };
+		47A6820CE7B6B09C41EE5878 /* ProjectChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A35642EFE490C17F52A9EDE /* ProjectChatTests.swift */; };
+		481A46CA37EDDC69A1539EF8 /* ChatActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC349918A125E8E669DD2FE0 /* ChatActivity.swift */; };
+		491EDC73B991703C347F1081 /* SystemAudioDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15CC417906CA719EBAF73415 /* SystemAudioDevice.swift */; };
+		4977B62C96DE6EDC01024C25 /* KeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE9C4E17F1AA44106D926D1B /* KeyboardTests.swift */; };
+		49DEE45DF9A485308414EBF4 /* TerminalWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EB94594263A3E13B0B15A5A /* TerminalWorkspace.swift */; };
+		4BC2AEBA6C2432CADC86CD20 /* WebRTC-BSD.txt in Resources */ = {isa = PBXBuildFile; fileRef = 029D8C0BE0C0ABBB8621FD68 /* WebRTC-BSD.txt */; };
+		4EFA98D2BC0A57109D2EC703 /* GamepadMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 342C49ADE364E4F9674418C7 /* GamepadMapping.swift */; };
+		4F9AF86E4995CF70C21742CE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 659C6481D8F518337ECC1587 /* PrivacyInfo.xcprivacy */; };
+		51481BD40BBFDD7323B22D1F /* RemoteTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0301D9C868981D9EFF588D6 /* RemoteTerminal.swift */; };
+		53F9AA137EB4FC88A2900061 /* HEVCCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3282A144A99F4C497E1D0E13 /* HEVCCodec.swift */; };
+		5767436343FCEF69211D91CD /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = DD0D98D84B002DE61F3125C1 /* WebRTC */; };
+		583437C4D3C68586F2D0C9F6 /* ForConnectCore in Frameworks */ = {isa = PBXBuildFile; productRef = BD32195D4AFA27BFAC57C982 /* ForConnectCore */; };
+		5A2CFACEF390EDC42FA53285 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63D3B632C58BA56441B695DC /* main.swift */; };
+		5DE953C255B443AB4D01E90F /* ChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FF318E82BDEA50576C197A6 /* ChatTheme.swift */; };
+		5F4566EEA1B447F2F272BA01 /* HelperSigning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 167719A06B699B66093E231D /* HelperSigning.swift */; };
+		6162B7E6BEF44DF5AA2F363F /* PairingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFCC824984A7088F827FB385 /* PairingStore.swift */; };
+		61B4FEF1926DDF54B02D3EB2 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E59FBBFDEFEC34C33119B0EC /* KeychainStore.swift */; };
+		62A3622BF90D627AFCD79C71 /* RelayTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 939F98B373DDF06CFDB18BEA /* RelayTransport.swift */; };
+		62ADCC6AB21E64A0F4514CFA /* LockedUseServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8BE9DC9F98D6D868D5AD7A0 /* LockedUseServiceProtocol.swift */; };
+		63038A461BFA5588AE922B68 /* PrivacyGuardWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = C130046D1FD24372D97699B0 /* PrivacyGuardWire.swift */; };
+		634203A249D3ED8C608E543D /* DesktopActivityController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBBC8F50C30C974A4E82F84 /* DesktopActivityController.swift */; };
+		63518BBFB0504FDFB11BD0FD /* DesktopVideoSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BD43C84A51E3D1C2EC5A42B /* DesktopVideoSurface.swift */; };
+		642BF0FF2D6CC20E988427C6 /* VirtualDisplayBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = C42BE692B3743F62CB59AEC8 /* VirtualDisplayBridge.mm */; };
+		6B8E5C5F8FE37E35B7B3F720 /* ClientApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A1552F5B96DBB3A96BC7D79 /* ClientApp.swift */; };
+		6C79C40DD8E68863E7783A49 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E59FBBFDEFEC34C33119B0EC /* KeychainStore.swift */; };
+		6CEB52595E06E93FB6B3A4E2 /* ForConnectCore in Frameworks */ = {isa = PBXBuildFile; productRef = 8BDE0C08D2BF1D381CCA0076 /* ForConnectCore */; };
+		6DECC5AD63BE98C164AA91CA /* CallTranscript.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB6A0A7AE4BA6D68223B961B /* CallTranscript.swift */; };
+		700A2786655364B36490EFEB /* WebRTC-BSD.txt in Resources */ = {isa = PBXBuildFile; fileRef = 029D8C0BE0C0ABBB8621FD68 /* WebRTC-BSD.txt */; };
+		708D254DA01158FE1542BBA1 /* HelperSigning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 167719A06B699B66093E231D /* HelperSigning.swift */; };
+		754E6105DC1946BBE77D5003 /* HostListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 266DBCBA03D77C98411756FE /* HostListView.swift */; };
+		774C2DD8F6B19CE7BBD8BC35 /* InputInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9ADD6E47BD99E2AF31C8CB53 /* InputInjector.swift */; };
+		7A52D11D83AD82C66DF63FDE /* HostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A8130458C226160BC0C7FAA /* HostApp.swift */; };
+		7EFEFA0369B20EBFAC036D3C /* VoiceCallStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CDEF4C497CB87359ED447AC /* VoiceCallStage.swift */; };
+		827E4A0DFB3C217D69CEED94 /* AuthorizationPlugin.m in Sources */ = {isa = PBXBuildFile; fileRef = 0220BE4DD9AB15F9BFB16506 /* AuthorizationPlugin.m */; };
+		850E8204D948E6CCCC47CA3E /* LockedUseServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8BE9DC9F98D6D868D5AD7A0 /* LockedUseServiceProtocol.swift */; };
+		8A0348F3C1869B7D8ADECC58 /* ClipboardBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 073EC6636C6B1ECE9A6F85E6 /* ClipboardBridge.swift */; };
+		8E7670D3DEDB903BC1F9FB66 /* BotChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DDF8D10B9A96FAFE44979C3 /* BotChatView.swift */; };
+		92940DCC8D0A9BE37B124680 /* LockedUseAuthenticationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87296567A3FA16548F8C6D1 /* LockedUseAuthenticationTests.swift */; };
+		9BC68733D0784712F32AA4AA /* WeChatCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54E7AD1F89B3F31B5B2F1751 /* WeChatCommands.swift */; };
+		9C8F24A7E0BF1F8466CA7E25 /* StudioMessagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 004DA85D5965ABA59A51A459 /* StudioMessagesView.swift */; };
+		9D5F82E74E8B8BF15C0FD143 /* SimulatorWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 630F4417EF6EA0B96D95AC66 /* SimulatorWindow.swift */; };
+		9DEF95CA3AE12C291F120911 /* LockedUseSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD3B72C3DA6823212D09DAA /* LockedUseSystem.swift */; };
+		9FFF6728CE5F1854EF4671B8 /* ChatRedesignTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB32E3486B278EA32C2850B2 /* ChatRedesignTests.swift */; };
+		A21FF9BD285B4488C1392FD3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4349192883DA26FE1E4B83F4 /* Assets.xcassets */; };
+		A3DC37014DF0C990C4975EBF /* ProjectPhone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 631C7C0B428FC02E9BE5E33B /* ProjectPhone.swift */; };
+		A5D40B1720C235852D00246A /* AuthorizationInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65CBBCF5BF331F5D1BF9E13E /* AuthorizationInstaller.swift */; };
+		A640194B358D6451239C218E /* FileTransferChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34E531096A75646B9D8FD973 /* FileTransferChannel.swift */; };
+		A70981403A99A3C211A1EB81 /* DesktopRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE658BC9E41E189136B41BA2 /* DesktopRelay.swift */; };
+		B02C8A0810EEFAD2C988B6D5 /* DirectDesktopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACEA1041D161185956EA721C /* DirectDesktopTests.swift */; };
+		B1A38DB5D10C0938848D1344 /* ClipboardBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 073EC6636C6B1ECE9A6F85E6 /* ClipboardBridge.swift */; };
+		B23E8DEFAABB273A07182F15 /* ProjectChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5B18B8CC8864D0F2D506E06 /* ProjectChat.swift */; };
+		B363F75C42C6922907B75FF2 /* ForConnectLockedUseService in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 834FFC6C3AAE7A332ABC8B51 /* ForConnectLockedUseService */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		B4CFBCE189A80DEA6F3D2D9B /* ProjectChatHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53EA78C6CE82DD87C796C7C0 /* ProjectChatHost.swift */; };
+		BAE050BCDFBB27C595E5F3CD /* ChatHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E0B7A9AA1379880F5475895 /* ChatHistoryStore.swift */; };
+		BCEB182F7F67B3413B840694 /* DesktopActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BCFC3FD6950B250F61B06B6 /* DesktopActivityWidget.swift */; };
+		C6103327CF8943F38644275D /* DesktopActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8047D41B3033345FC8D071 /* DesktopActivityAttributes.swift */; };
+		C78FCA6AA4281AC562098410 /* DesktopRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE658BC9E41E189136B41BA2 /* DesktopRelay.swift */; };
+		C90AACD42C4FEAA29BDCD5D4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 70B549F7EA9198E40FCFA6CA /* Assets.xcassets */; };
+		C93BD5F050FC2AE737A7E9F9 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 659C6481D8F518337ECC1587 /* PrivacyInfo.xcprivacy */; };
+		CA38DC719589A278AF3BF3B2 /* DesktopBackgroundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 874443D5496489DE1198582E /* DesktopBackgroundTests.swift */; };
+		CCAAB694F63D1EF238156D94 /* RTCSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43F07E479346629231E7AE6F /* RTCSession.swift */; };
+		CEEDD0F18F65E7247BDDBC44 /* org.forconnect.app.host.agent.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 7777350EFA9D256926F38C4C /* org.forconnect.app.host.agent.plist */; };
+		D0C29748AA42755B5E33C4ED /* PairingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFCC824984A7088F827FB385 /* PairingStore.swift */; };
+		D28474EFC266149B2F1DAAC1 /* DeviceProjectVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160DBD5A733AA27576A398F7 /* DeviceProjectVoice.swift */; };
+		D5F01DD2894EF868FCC0B7C3 /* DesktopActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8047D41B3033345FC8D071 /* DesktopActivityAttributes.swift */; };
+		D850B557E440B88D816088C7 /* ForConnectAuthorization.bundle in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 5AFE09E37E1E0CA67551FFE5 /* ForConnectAuthorization.bundle */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		D87513760824AFAFF7B2CA94 /* FileTransferChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34E531096A75646B9D8FD973 /* FileTransferChannel.swift */; };
+		E2513EC7645EB074E069E2E5 /* DesktopVideoSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BD43C84A51E3D1C2EC5A42B /* DesktopVideoSurface.swift */; };
+		E31C9808CD2078CEACE07671 /* DesktopAccessClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8214CF61CAE9FD72D6044C38 /* DesktopAccessClient.swift */; };
+		E6AB5981347C9B02CAAE5BDD /* ChatAttachmentSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55F10E585A897F0962BBCB3 /* ChatAttachmentSheet.swift */; };
+		E7166FA5D1EAA0DA7E0B99D0 /* DesktopBackgroundPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09E0B7D90D410A8ED067C36B /* DesktopBackgroundPolicy.swift */; };
+		E738035155D6CE2377262A5B /* RemoteInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64F8229A23B5217EFAF0C96 /* RemoteInputView.swift */; };
+		E92720D65E3C700E6A152CFB /* LockedUseClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B631051138180C517EDA0F8B /* LockedUseClient.swift */; };
+		E93ECEFEB3D89638C35EFBEA /* MacClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A81F1B45B3A64E37DE82A07F /* MacClient.swift */; };
+		E993C046DD30C5BC3B6F2B8D /* HostUpdateReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A41668344706DB6D4DF08AA /* HostUpdateReadiness.swift */; };
+		EC73FA4D1E71248E24C416E3 /* PrivacyGuardWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = C130046D1FD24372D97699B0 /* PrivacyGuardWire.swift */; };
+		EFC12A5702B5577485E00A26 /* StudioMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E14EB069831BF3A2D1ACEF6 /* StudioMessages.swift */; };
+		EFEAA6A5CCA95C80AAA7A9FB /* SimulatorDigitizer.m in Sources */ = {isa = PBXBuildFile; fileRef = 911D7E0B38384241890051A9 /* SimulatorDigitizer.m */; };
+		F04260CA6FF49E55A667E063 /* LockedUseSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD3B72C3DA6823212D09DAA /* LockedUseSystem.swift */; };
+		F262532620E027F864BB7960 /* LockedUseClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B631051138180C517EDA0F8B /* LockedUseClient.swift */; };
+		F264BC7B35E934B922CC9686 /* TerminalSessionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A8B5C6FFA37E83876AA0981 /* TerminalSessionSheet.swift */; };
+		F3FAE16CB5111EE8EAE90C55 /* GamepadMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 342C49ADE364E4F9674418C7 /* GamepadMapping.swift */; };
+		F4FAF73D092D5E6FE43E7F3E /* LockedUseSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BD3B72C3DA6823212D09DAA /* LockedUseSystem.swift */; };
+		F548BA40E46EFB3AE4B0B826 /* PairingScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95E943ED48ADBC285F85BB62 /* PairingScanner.swift */; };
+		F6995FAE7F612E5A8558AD05 /* LockedUseServiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8BE9DC9F98D6D868D5AD7A0 /* LockedUseServiceProtocol.swift */; };
+		F902D2B58E68D7BCA6BDEEDD /* ForConnectPrivacyGuard in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 8B6A91BA8839BDAADA68B64A /* ForConnectPrivacyGuard */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		FC2EF7DBA58CA2DE76ED12AE /* DesktopAccessClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8214CF61CAE9FD72D6044C38 /* DesktopAccessClient.swift */; };
+		FD1027C20807BBBA8EAB1EE7 /* ChatCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17E5DF90BF31BC8792D3B5FE /* ChatCommands.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0606BB0E0FD87D2E4BA365A2 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 60CC924CAFCFDCF51CC3FEAB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3269F6EB7CFA5E0EA443025F;
+			remoteInfo = ForConnectDesktopActivity;
+		};
+		4976A9F51D408BFA6CA2D493 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 60CC924CAFCFDCF51CC3FEAB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1B187EB00AD1DED370AACD2A;
+			remoteInfo = ForConnectClient;
+		};
+		83B6F314ACADD89474965125 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 60CC924CAFCFDCF51CC3FEAB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 89FFBE7344FC244A33DAF488;
+			remoteInfo = ForConnectAuthorization;
+		};
+		CEFCF5F94B187864E360AED4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 60CC924CAFCFDCF51CC3FEAB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 34257961DD29D78CA7B6FB88;
+			remoteInfo = ForConnectPrivacyGuard;
+		};
+		EFED651388AF35918C24204B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 60CC924CAFCFDCF51CC3FEAB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 304581CCFBBC88CFD6359904;
+			remoteInfo = ForConnectLockedUseService;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5837A8D373F354CCE3CEE5A9 /* Embed Dependencies */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				D850B557E440B88D816088C7 /* ForConnectAuthorization.bundle in Embed Dependencies */,
+			);
+			name = "Embed Dependencies";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		68AAF0F9059EFE85137D9E6A /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchAgents;
+			dstSubfolderSpec = 1;
+			files = (
+				CEEDD0F18F65E7247BDDBC44 /* org.forconnect.app.host.agent.plist in CopyFiles */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D8FD3B0FDB490C1B853D9F15 /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchDaemons;
+			dstSubfolderSpec = 1;
+			files = (
+				3C93289C7EC7B3B6AAFCED6B /* org.forconnect.app.locked-use.plist in CopyFiles */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DC4AEA4359562BB51D2912D5 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				0120DC1DA157529314EEC019 /* ForConnectDesktopActivity.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DDFDC5C5F8CD6FBCFCF2D2C4 /* Embed Dependencies */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			files = (
+				B363F75C42C6922907B75FF2 /* ForConnectLockedUseService in Embed Dependencies */,
+				F902D2B58E68D7BCA6BDEEDD /* ForConnectPrivacyGuard in Embed Dependencies */,
+			);
+			name = "Embed Dependencies";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		004DA85D5965ABA59A51A459 /* StudioMessagesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioMessagesView.swift; sourceTree = "<group>"; };
+		0220BE4DD9AB15F9BFB16506 /* AuthorizationPlugin.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AuthorizationPlugin.m; sourceTree = "<group>"; };
+		029D8C0BE0C0ABBB8621FD68 /* WebRTC-BSD.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "WebRTC-BSD.txt"; sourceTree = "<group>"; };
+		073EC6636C6B1ECE9A6F85E6 /* ClipboardBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardBridge.swift; sourceTree = "<group>"; };
+		09E0B7D90D410A8ED067C36B /* DesktopBackgroundPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopBackgroundPolicy.swift; sourceTree = "<group>"; };
+		0BD43C84A51E3D1C2EC5A42B /* DesktopVideoSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopVideoSurface.swift; sourceTree = "<group>"; };
+		0CDEF4C497CB87359ED447AC /* VoiceCallStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCallStage.swift; sourceTree = "<group>"; };
+		15CC417906CA719EBAF73415 /* SystemAudioDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAudioDevice.swift; sourceTree = "<group>"; };
+		160DBD5A733AA27576A398F7 /* DeviceProjectVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceProjectVoice.swift; sourceTree = "<group>"; };
+		167719A06B699B66093E231D /* HelperSigning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperSigning.swift; sourceTree = "<group>"; };
+		17E5DF90BF31BC8792D3B5FE /* ChatCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCommands.swift; sourceTree = "<group>"; };
+		1DDF8D10B9A96FAFE44979C3 /* BotChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotChatView.swift; sourceTree = "<group>"; };
+		1E14EB069831BF3A2D1ACEF6 /* StudioMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioMessages.swift; sourceTree = "<group>"; };
+		236D7514D21181CD3C5403B1 /* HostModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostModel.swift; sourceTree = "<group>"; };
+		266DBCBA03D77C98411756FE /* HostListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostListView.swift; sourceTree = "<group>"; };
+		2EB94594263A3E13B0B15A5A /* TerminalWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspace.swift; sourceTree = "<group>"; };
+		3282A144A99F4C497E1D0E13 /* HEVCCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HEVCCodec.swift; sourceTree = "<group>"; };
+		342C49ADE364E4F9674418C7 /* GamepadMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadMapping.swift; sourceTree = "<group>"; };
+		34E531096A75646B9D8FD973 /* FileTransferChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTransferChannel.swift; sourceTree = "<group>"; };
+		370A8CA7EC31FFF03DF22928 /* CallLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallLog.swift; sourceTree = "<group>"; };
+		37FA118D3C2035FA8916DB76 /* VoiceFloatingOrb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceFloatingOrb.swift; sourceTree = "<group>"; };
+		3E0B7A9AA1379880F5475895 /* ChatHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatHistoryStore.swift; sourceTree = "<group>"; };
+		4349192883DA26FE1E4B83F4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		43F07E479346629231E7AE6F /* RTCSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RTCSession.swift; sourceTree = "<group>"; };
+		4831F178B2174AE8C9BAF1DD /* RTCAudioDevice.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RTCAudioDevice.h; sourceTree = "<group>"; };
+		4A1552F5B96DBB3A96BC7D79 /* ClientApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientApp.swift; sourceTree = "<group>"; };
+		4A41668344706DB6D4DF08AA /* HostUpdateReadiness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostUpdateReadiness.swift; sourceTree = "<group>"; };
+		5201DE6FC52DD0670EA58D23 /* Build.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Build.xcconfig; sourceTree = "<group>"; };
+		5210C7B8A15B97793266261E /* org.forconnect.app.locked-use.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "org.forconnect.app.locked-use.plist"; sourceTree = "<group>"; };
+		53EA78C6CE82DD87C796C7C0 /* ProjectChatHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectChatHost.swift; sourceTree = "<group>"; };
+		54E7AD1F89B3F31B5B2F1751 /* WeChatCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeChatCommands.swift; sourceTree = "<group>"; };
+		56DC9119E5B3BB84ABFCD9C1 /* RemotePlaybackAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePlaybackAudio.swift; sourceTree = "<group>"; };
+		5A8130458C226160BC0C7FAA /* HostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostApp.swift; sourceTree = "<group>"; };
+		5AFE09E37E1E0CA67551FFE5 /* ForConnectAuthorization.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ForConnectAuthorization.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+		5BCFC3FD6950B250F61B06B6 /* DesktopActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopActivityWidget.swift; sourceTree = "<group>"; };
+		5BD3B72C3DA6823212D09DAA /* LockedUseSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockedUseSystem.swift; sourceTree = "<group>"; };
+		604540916AFB13816D40F666 /* HostInstanceLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostInstanceLease.swift; sourceTree = "<group>"; };
+		630F4417EF6EA0B96D95AC66 /* SimulatorWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimulatorWindow.swift; sourceTree = "<group>"; };
+		631C7C0B428FC02E9BE5E33B /* ProjectPhone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectPhone.swift; sourceTree = "<group>"; };
+		63D3B632C58BA56441B695DC /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		659C6481D8F518337ECC1587 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		65CBBCF5BF331F5D1BF9E13E /* AuthorizationInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthorizationInstaller.swift; sourceTree = "<group>"; };
+		70B549F7EA9198E40FCFA6CA /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		7777350EFA9D256926F38C4C /* org.forconnect.app.host.agent.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = org.forconnect.app.host.agent.plist; sourceTree = "<group>"; };
+		7A35642EFE490C17F52A9EDE /* ProjectChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectChatTests.swift; sourceTree = "<group>"; };
+		7D4F719E36CAE7F1E3A39CD9 /* NetworkStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkStatus.swift; sourceTree = "<group>"; };
+		7FF318E82BDEA50576C197A6 /* ChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTheme.swift; sourceTree = "<group>"; };
+		8214CF61CAE9FD72D6044C38 /* DesktopAccessClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopAccessClient.swift; sourceTree = "<group>"; };
+		834FFC6C3AAE7A332ABC8B51 /* ForConnectLockedUseService */ = {isa = PBXFileReference; includeInIndex = 0; path = ForConnectLockedUseService; sourceTree = BUILT_PRODUCTS_DIR; };
+		874443D5496489DE1198582E /* DesktopBackgroundTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopBackgroundTests.swift; sourceTree = "<group>"; };
+		8A8B5C6FFA37E83876AA0981 /* TerminalSessionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSessionSheet.swift; sourceTree = "<group>"; };
+		8B6A91BA8839BDAADA68B64A /* ForConnectPrivacyGuard */ = {isa = PBXFileReference; includeInIndex = 0; path = ForConnectPrivacyGuard; sourceTree = BUILT_PRODUCTS_DIR; };
+		8E2D4D842853DAB1E383C115 /* MacClipboardStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacClipboardStream.swift; sourceTree = "<group>"; };
+		8F3B472CA83B29677A64EBBE /* ForConnectClient.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = ForConnectClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9071083E8D6C37AF122B223C /* ClientModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientModel.swift; sourceTree = "<group>"; };
+		911D7E0B38384241890051A9 /* SimulatorDigitizer.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SimulatorDigitizer.m; sourceTree = "<group>"; };
+		91B3D55AB4FE56D47E9E7A6C /* ForConnectHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ForConnectHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		939F98B373DDF06CFDB18BEA /* RelayTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayTransport.swift; sourceTree = "<group>"; };
+		95E943ED48ADBC285F85BB62 /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
+		9ADD6E47BD99E2AF31C8CB53 /* InputInjector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjector.swift; sourceTree = "<group>"; };
+		A5B18B8CC8864D0F2D506E06 /* ProjectChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectChat.swift; sourceTree = "<group>"; };
+		A81F1B45B3A64E37DE82A07F /* MacClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacClient.swift; sourceTree = "<group>"; };
+		AC349918A125E8E669DD2FE0 /* ChatActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatActivity.swift; sourceTree = "<group>"; };
+		ACEA1041D161185956EA721C /* DirectDesktopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectDesktopTests.swift; sourceTree = "<group>"; };
+		AFA2627EA5C289A1E9A5A4F6 /* ForConnectDesktopActivity.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ForConnectDesktopActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B30CCA3BAB2738210AB0E855 /* ForConnectClientTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = ForConnectClientTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B55F10E585A897F0962BBCB3 /* ChatAttachmentSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentSheet.swift; sourceTree = "<group>"; };
+		B631051138180C517EDA0F8B /* LockedUseClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockedUseClient.swift; sourceTree = "<group>"; };
+		B69550B5DEE8362A20C36CC7 /* LockedUseCompatibility.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = LockedUseCompatibility.json; sourceTree = "<group>"; };
+		BBBBC8F50C30C974A4E82F84 /* DesktopActivityController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopActivityController.swift; sourceTree = "<group>"; };
+		BC5B91E7870A627346AAC2B1 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		BE658BC9E41E189136B41BA2 /* DesktopRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopRelay.swift; sourceTree = "<group>"; };
+		C130046D1FD24372D97699B0 /* PrivacyGuardWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyGuardWire.swift; sourceTree = "<group>"; };
+		C42BE692B3743F62CB59AEC8 /* VirtualDisplayBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = VirtualDisplayBridge.mm; sourceTree = "<group>"; };
+		C87296567A3FA16548F8C6D1 /* LockedUseAuthenticationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockedUseAuthenticationTests.swift; sourceTree = "<group>"; };
+		CB6A0A7AE4BA6D68223B961B /* CallTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallTranscript.swift; sourceTree = "<group>"; };
+		CB6CA246B2AB2709C3CB665D /* HostRealtimeVoiceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostRealtimeVoiceBridge.swift; sourceTree = "<group>"; };
+		CF8047D41B3033345FC8D071 /* DesktopActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopActivityAttributes.swift; sourceTree = "<group>"; };
+		D0301D9C868981D9EFF588D6 /* RemoteTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteTerminal.swift; sourceTree = "<group>"; };
+		D228DB7DA47B5EF03A369365 /* ScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenCapture.swift; sourceTree = "<group>"; };
+		D64F8229A23B5217EFAF0C96 /* RemoteInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteInputView.swift; sourceTree = "<group>"; };
+		D711C3231CF04419D9881059 /* Host-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Host-Bridging-Header.h"; sourceTree = "<group>"; };
+		DF4C6CBBFA51537BE2D2256D /* SimulatorDigitizer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SimulatorDigitizer.h; sourceTree = "<group>"; };
+		E55DD61A4D1D5EDBA8BFC0B7 /* LockedUseController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockedUseController.swift; sourceTree = "<group>"; };
+		E59FBBFDEFEC34C33119B0EC /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		E8CC1E1D40703F642FCDCF60 /* PairingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingTests.swift; sourceTree = "<group>"; };
+		EB32E3486B278EA32C2850B2 /* ChatRedesignTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRedesignTests.swift; sourceTree = "<group>"; };
+		F8BE9DC9F98D6D868D5AD7A0 /* LockedUseServiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockedUseServiceProtocol.swift; sourceTree = "<group>"; };
+		FCD607EFCA1769438FB0592E /* Audio-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Audio-Bridging-Header.h"; sourceTree = "<group>"; };
+		FE96DBBE9BC47E48DB78E3C0 /* VirtualDisplayBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VirtualDisplayBridge.h; sourceTree = "<group>"; };
+		FE9C4E17F1AA44106D926D1B /* KeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardTests.swift; sourceTree = "<group>"; };
+		FFCC824984A7088F827FB385 /* PairingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingStore.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		05CC23260F39840C05207132 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				583437C4D3C68586F2D0C9F6 /* ForConnectCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		083A1780F17B52BCD599F68A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2584FE52EE6BA74013A2847C /* ForConnectCore in Frameworks */,
+				5767436343FCEF69211D91CD /* WebRTC in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0D42E794E0EEEB8EB2AB2C05 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6CEB52595E06E93FB6B3A4E2 /* ForConnectCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4EA6672417E4B914609DE3FD /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				33AC8BD513C040618DA9A8DC /* ForConnectCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		75CA4A5525EE0FAD57255126 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				292BCF68A29A33D99B15EB6D /* ForConnectCore in Frameworks */,
+				0022F6388A0635C080C0D0B5 /* WebRTC in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		01C1EC3CDA465C43BA1CA295 /* AudioBridge */ = {
+			isa = PBXGroup;
+			children = (
+				FCD607EFCA1769438FB0592E /* Audio-Bridging-Header.h */,
+				4831F178B2174AE8C9BAF1DD /* RTCAudioDevice.h */,
+			);
+			path = AudioBridge;
+			sourceTree = "<group>";
+		};
+		03CB6C98A88517C265B8E8B6 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				3E0B7A9AA1379880F5475895 /* ChatHistoryStore.swift */,
+				073EC6636C6B1ECE9A6F85E6 /* ClipboardBridge.swift */,
+				8214CF61CAE9FD72D6044C38 /* DesktopAccessClient.swift */,
+				BE658BC9E41E189136B41BA2 /* DesktopRelay.swift */,
+				0BD43C84A51E3D1C2EC5A42B /* DesktopVideoSurface.swift */,
+				34E531096A75646B9D8FD973 /* FileTransferChannel.swift */,
+				342C49ADE364E4F9674418C7 /* GamepadMapping.swift */,
+				167719A06B699B66093E231D /* HelperSigning.swift */,
+				3282A144A99F4C497E1D0E13 /* HEVCCodec.swift */,
+				E59FBBFDEFEC34C33119B0EC /* KeychainStore.swift */,
+				B631051138180C517EDA0F8B /* LockedUseClient.swift */,
+				F8BE9DC9F98D6D868D5AD7A0 /* LockedUseServiceProtocol.swift */,
+				7D4F719E36CAE7F1E3A39CD9 /* NetworkStatus.swift */,
+				FFCC824984A7088F827FB385 /* PairingStore.swift */,
+				A5B18B8CC8864D0F2D506E06 /* ProjectChat.swift */,
+				939F98B373DDF06CFDB18BEA /* RelayTransport.swift */,
+				D0301D9C868981D9EFF588D6 /* RemoteTerminal.swift */,
+				43F07E479346629231E7AE6F /* RTCSession.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		1557074E3DA28D0CBC444B51 /* AuthorizationPlugin */ = {
+			isa = PBXGroup;
+			children = (
+				0220BE4DD9AB15F9BFB16506 /* AuthorizationPlugin.m */,
+			);
+			path = AuthorizationPlugin;
+			sourceTree = "<group>";
+		};
+		1C8DEA6F0758ECD97C1EB055 /* Licenses */ = {
+			isa = PBXGroup;
+			children = (
+				029D8C0BE0C0ABBB8621FD68 /* WebRTC-BSD.txt */,
+			);
+			path = Licenses;
+			sourceTree = "<group>";
+		};
+		23B29A24BEF32BA7869EE7E7 /* Native */ = {
+			isa = PBXGroup;
+			children = (
+				01C1EC3CDA465C43BA1CA295 /* AudioBridge */,
+				1557074E3DA28D0CBC444B51 /* AuthorizationPlugin */,
+				3D7A58907DF7D990836BBB1C /* DisplayBridge */,
+				319564726DB7568B2AAC9ABD /* LockedUse */,
+			);
+			path = Native;
+			sourceTree = "<group>";
+		};
+		319564726DB7568B2AAC9ABD /* LockedUse */ = {
+			isa = PBXGroup;
+			children = (
+				5BD3B72C3DA6823212D09DAA /* LockedUseSystem.swift */,
+				C130046D1FD24372D97699B0 /* PrivacyGuardWire.swift */,
+			);
+			path = LockedUse;
+			sourceTree = "<group>";
+		};
+		37D4FBD49C94DDC8CBA00D1E /* Host */ = {
+			isa = PBXGroup;
+			children = (
+				4349192883DA26FE1E4B83F4 /* Assets.xcassets */,
+				5A8130458C226160BC0C7FAA /* HostApp.swift */,
+				604540916AFB13816D40F666 /* HostInstanceLease.swift */,
+				236D7514D21181CD3C5403B1 /* HostModel.swift */,
+				CB6CA246B2AB2709C3CB665D /* HostRealtimeVoiceBridge.swift */,
+				4A41668344706DB6D4DF08AA /* HostUpdateReadiness.swift */,
+				9ADD6E47BD99E2AF31C8CB53 /* InputInjector.swift */,
+				E55DD61A4D1D5EDBA8BFC0B7 /* LockedUseController.swift */,
+				A81F1B45B3A64E37DE82A07F /* MacClient.swift */,
+				8E2D4D842853DAB1E383C115 /* MacClipboardStream.swift */,
+				53EA78C6CE82DD87C796C7C0 /* ProjectChatHost.swift */,
+				D228DB7DA47B5EF03A369365 /* ScreenCapture.swift */,
+				630F4417EF6EA0B96D95AC66 /* SimulatorWindow.swift */,
+				1E14EB069831BF3A2D1ACEF6 /* StudioMessages.swift */,
+				004DA85D5965ABA59A51A459 /* StudioMessagesView.swift */,
+				15CC417906CA719EBAF73415 /* SystemAudioDevice.swift */,
+				54E7AD1F89B3F31B5B2F1751 /* WeChatCommands.swift */,
+			);
+			path = Host;
+			sourceTree = "<group>";
+		};
+		3D7A58907DF7D990836BBB1C /* DisplayBridge */ = {
+			isa = PBXGroup;
+			children = (
+				D711C3231CF04419D9881059 /* Host-Bridging-Header.h */,
+				DF4C6CBBFA51537BE2D2256D /* SimulatorDigitizer.h */,
+				911D7E0B38384241890051A9 /* SimulatorDigitizer.m */,
+				FE96DBBE9BC47E48DB78E3C0 /* VirtualDisplayBridge.h */,
+				C42BE692B3743F62CB59AEC8 /* VirtualDisplayBridge.mm */,
+			);
+			path = DisplayBridge;
+			sourceTree = "<group>";
+		};
+		5B5340E9BBD1CE791EED3AF9 /* Client */ = {
+			isa = PBXGroup;
+			children = (
+				70B549F7EA9198E40FCFA6CA /* Assets.xcassets */,
+				4A1552F5B96DBB3A96BC7D79 /* ClientApp.swift */,
+				9071083E8D6C37AF122B223C /* ClientModel.swift */,
+				BBBBC8F50C30C974A4E82F84 /* DesktopActivityController.swift */,
+				09E0B7D90D410A8ED067C36B /* DesktopBackgroundPolicy.swift */,
+				160DBD5A733AA27576A398F7 /* DeviceProjectVoice.swift */,
+				95E943ED48ADBC285F85BB62 /* PairingScanner.swift */,
+				631C7C0B428FC02E9BE5E33B /* ProjectPhone.swift */,
+				D64F8229A23B5217EFAF0C96 /* RemoteInputView.swift */,
+				56DC9119E5B3BB84ABFCD9C1 /* RemotePlaybackAudio.swift */,
+				A2EF4217293D9FC890852A69 /* Chat */,
+			);
+			path = Client;
+			sourceTree = "<group>";
+		};
+		65A9F482B4DA99576423E35A /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		7B163A8773A967C5094C27DC /* Client */ = {
+			isa = PBXGroup;
+			children = (
+				EB32E3486B278EA32C2850B2 /* ChatRedesignTests.swift */,
+				874443D5496489DE1198582E /* DesktopBackgroundTests.swift */,
+				ACEA1041D161185956EA721C /* DirectDesktopTests.swift */,
+				FE9C4E17F1AA44106D926D1B /* KeyboardTests.swift */,
+				C87296567A3FA16548F8C6D1 /* LockedUseAuthenticationTests.swift */,
+				E8CC1E1D40703F642FCDCF60 /* PairingTests.swift */,
+				7A35642EFE490C17F52A9EDE /* ProjectChatTests.swift */,
+			);
+			path = Client;
+			sourceTree = "<group>";
+		};
+		8098DC97465EC2BFF766C5F7 /* PrivacyGuard */ = {
+			isa = PBXGroup;
+			children = (
+				BC5B91E7870A627346AAC2B1 /* main.swift */,
+			);
+			path = PrivacyGuard;
+			sourceTree = "<group>";
+		};
+		83F66EA6F1B341346F53F798 /* Apps */ = {
+			isa = PBXGroup;
+			children = (
+				5B5340E9BBD1CE791EED3AF9 /* Client */,
+				F6A45BC12FCE8A8F24E29EC4 /* DesktopActivity */,
+				37D4FBD49C94DDC8CBA00D1E /* Host */,
+				88A7E0AB6E907E9D28FFBBA5 /* LiveActivityShared */,
+				03CB6C98A88517C265B8E8B6 /* Shared */,
+			);
+			path = Apps;
+			sourceTree = "<group>";
+		};
+		84E4F0386D8D0476FEB83724 /* TestsNative */ = {
+			isa = PBXGroup;
+			children = (
+				7B163A8773A967C5094C27DC /* Client */,
+			);
+			path = TestsNative;
+			sourceTree = "<group>";
+		};
+		88A7E0AB6E907E9D28FFBBA5 /* LiveActivityShared */ = {
+			isa = PBXGroup;
+			children = (
+				CF8047D41B3033345FC8D071 /* DesktopActivityAttributes.swift */,
+			);
+			path = LiveActivityShared;
+			sourceTree = "<group>";
+		};
+		A2EF4217293D9FC890852A69 /* Chat */ = {
+			isa = PBXGroup;
+			children = (
+				1DDF8D10B9A96FAFE44979C3 /* BotChatView.swift */,
+				370A8CA7EC31FFF03DF22928 /* CallLog.swift */,
+				CB6A0A7AE4BA6D68223B961B /* CallTranscript.swift */,
+				AC349918A125E8E669DD2FE0 /* ChatActivity.swift */,
+				B55F10E585A897F0962BBCB3 /* ChatAttachmentSheet.swift */,
+				17E5DF90BF31BC8792D3B5FE /* ChatCommands.swift */,
+				7FF318E82BDEA50576C197A6 /* ChatTheme.swift */,
+				266DBCBA03D77C98411756FE /* HostListView.swift */,
+				8A8B5C6FFA37E83876AA0981 /* TerminalSessionSheet.swift */,
+				2EB94594263A3E13B0B15A5A /* TerminalWorkspace.swift */,
+				0CDEF4C497CB87359ED447AC /* VoiceCallStage.swift */,
+				37FA118D3C2035FA8916DB76 /* VoiceFloatingOrb.swift */,
+			);
+			path = Chat;
+			sourceTree = "<group>";
+		};
+		CE4452D9A629471118E37190 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5AFE09E37E1E0CA67551FFE5 /* ForConnectAuthorization.bundle */,
+				8F3B472CA83B29677A64EBBE /* ForConnectClient.app */,
+				B30CCA3BAB2738210AB0E855 /* ForConnectClientTests.xctest */,
+				AFA2627EA5C289A1E9A5A4F6 /* ForConnectDesktopActivity.appex */,
+				91B3D55AB4FE56D47E9E7A6C /* ForConnectHost.app */,
+				834FFC6C3AAE7A332ABC8B51 /* ForConnectLockedUseService */,
+				8B6A91BA8839BDAADA68B64A /* ForConnectPrivacyGuard */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E1F1B09F06377B00EB38D2B6 /* Tools */ = {
+			isa = PBXGroup;
+			children = (
+				F5582EAAF69D17C902530B55 /* LockedUseService */,
+				8098DC97465EC2BFF766C5F7 /* PrivacyGuard */,
+			);
+			path = Tools;
+			sourceTree = "<group>";
+		};
+		E790841110F1764A3C421EC1 = {
+			isa = PBXGroup;
+			children = (
+				83F66EA6F1B341346F53F798 /* Apps */,
+				EB12FAC4079737ECB1CEA9D5 /* Config */,
+				1C8DEA6F0758ECD97C1EB055 /* Licenses */,
+				23B29A24BEF32BA7869EE7E7 /* Native */,
+				65A9F482B4DA99576423E35A /* Packages */,
+				84E4F0386D8D0476FEB83724 /* TestsNative */,
+				E1F1B09F06377B00EB38D2B6 /* Tools */,
+				CE4452D9A629471118E37190 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		EB12FAC4079737ECB1CEA9D5 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				5201DE6FC52DD0670EA58D23 /* Build.xcconfig */,
+				B69550B5DEE8362A20C36CC7 /* LockedUseCompatibility.json */,
+				7777350EFA9D256926F38C4C /* org.forconnect.app.host.agent.plist */,
+				5210C7B8A15B97793266261E /* org.forconnect.app.locked-use.plist */,
+				659C6481D8F518337ECC1587 /* PrivacyInfo.xcprivacy */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		F5582EAAF69D17C902530B55 /* LockedUseService */ = {
+			isa = PBXGroup;
+			children = (
+				65CBBCF5BF331F5D1BF9E13E /* AuthorizationInstaller.swift */,
+				63D3B632C58BA56441B695DC /* main.swift */,
+			);
+			path = LockedUseService;
+			sourceTree = "<group>";
+		};
+		F6A45BC12FCE8A8F24E29EC4 /* DesktopActivity */ = {
+			isa = PBXGroup;
+			children = (
+				5BCFC3FD6950B250F61B06B6 /* DesktopActivityWidget.swift */,
+			);
+			path = DesktopActivity;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1B187EB00AD1DED370AACD2A /* ForConnectClient */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C68322FC432A2AF30BB63B6F /* Build configuration list for PBXNativeTarget "ForConnectClient" */;
+			buildPhases = (
+				3DE244B3A006CBBBE76394ED /* Sources */,
+				B93D6B91C49F42F4C387F951 /* Resources */,
+				083A1780F17B52BCD599F68A /* Frameworks */,
+				DC4AEA4359562BB51D2912D5 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F36DDD6A1C5B14CE0C4366A6 /* PBXTargetDependency */,
+			);
+			name = ForConnectClient;
+			packageProductDependencies = (
+				EE1C3840004DC91319F2705F /* ForConnectCore */,
+				DD0D98D84B002DE61F3125C1 /* WebRTC */,
+			);
+			productName = ForConnectClient;
+			productReference = 8F3B472CA83B29677A64EBBE /* ForConnectClient.app */;
+			productType = "com.apple.product-type.application";
+		};
+		304581CCFBBC88CFD6359904 /* ForConnectLockedUseService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = ED96A80776926C18B9A2E591 /* Build configuration list for PBXNativeTarget "ForConnectLockedUseService" */;
+			buildPhases = (
+				522CCAA335ACCA83DA0EE019 /* Sources */,
+				0D42E794E0EEEB8EB2AB2C05 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ForConnectLockedUseService;
+			packageProductDependencies = (
+				8BDE0C08D2BF1D381CCA0076 /* ForConnectCore */,
+			);
+			productName = ForConnectLockedUseService;
+			productReference = 834FFC6C3AAE7A332ABC8B51 /* ForConnectLockedUseService */;
+			productType = "com.apple.product-type.tool";
+		};
+		3269F6EB7CFA5E0EA443025F /* ForConnectDesktopActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E1B05078FA6CD6BF2EB6794F /* Build configuration list for PBXNativeTarget "ForConnectDesktopActivity" */;
+			buildPhases = (
+				E02494367F5904FE0CB1FCDC /* Sources */,
+				10E91BD6EAA7598653DE5659 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ForConnectDesktopActivity;
+			packageProductDependencies = (
+			);
+			productName = ForConnectDesktopActivity;
+			productReference = AFA2627EA5C289A1E9A5A4F6 /* ForConnectDesktopActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		34257961DD29D78CA7B6FB88 /* ForConnectPrivacyGuard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 434F82CE5C41E1A1E4D02129 /* Build configuration list for PBXNativeTarget "ForConnectPrivacyGuard" */;
+			buildPhases = (
+				E8E99111E5A42D80617F5330 /* Sources */,
+				05CC23260F39840C05207132 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ForConnectPrivacyGuard;
+			packageProductDependencies = (
+				BD32195D4AFA27BFAC57C982 /* ForConnectCore */,
+			);
+			productName = ForConnectPrivacyGuard;
+			productReference = 8B6A91BA8839BDAADA68B64A /* ForConnectPrivacyGuard */;
+			productType = "com.apple.product-type.tool";
+		};
+		89FFBE7344FC244A33DAF488 /* ForConnectAuthorization */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7620E8DA6CA8577D6E10C400 /* Build configuration list for PBXNativeTarget "ForConnectAuthorization" */;
+			buildPhases = (
+				83D7A5B0D57A3F04CF3A9FAD /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ForConnectAuthorization;
+			packageProductDependencies = (
+			);
+			productName = ForConnectAuthorization;
+			productReference = 5AFE09E37E1E0CA67551FFE5 /* ForConnectAuthorization.bundle */;
+			productType = "com.apple.product-type.bundle";
+		};
+		91ACDC336ED4B92DFF3D6EC5 /* ForConnectHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0AD18D1B0C5FB720A130C6AD /* Build configuration list for PBXNativeTarget "ForConnectHost" */;
+			buildPhases = (
+				982A1597EDE864B26E3B72FB /* Sources */,
+				40D0E4F8B4611BD2AE58F6C0 /* Resources */,
+				68AAF0F9059EFE85137D9E6A /* CopyFiles */,
+				D8FD3B0FDB490C1B853D9F15 /* CopyFiles */,
+				75CA4A5525EE0FAD57255126 /* Frameworks */,
+				DDFDC5C5F8CD6FBCFCF2D2C4 /* Embed Dependencies */,
+				5837A8D373F354CCE3CEE5A9 /* Embed Dependencies */,
+				82C8A80EF0F501060B78E66E /* Build terminal helper */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DC8EA2326447E730BAEF7B08 /* PBXTargetDependency */,
+				9071BC212913D7AABE49EA84 /* PBXTargetDependency */,
+				1AC496B93BE4971E9BCD50DD /* PBXTargetDependency */,
+			);
+			name = ForConnectHost;
+			packageProductDependencies = (
+				41AE96C08C718EA582339C34 /* ForConnectCore */,
+				AB978EC276E9A4B55FB22899 /* WebRTC */,
+			);
+			productName = ForConnectHost;
+			productReference = 91B3D55AB4FE56D47E9E7A6C /* ForConnectHost.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C1818B0CC5D0A0816C08EF63 /* ForConnectClientTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 97C303DBEDDAE6FB095F720A /* Build configuration list for PBXNativeTarget "ForConnectClientTests" */;
+			buildPhases = (
+				9C970EDB25305EB19BF0A77C /* Sources */,
+				4EA6672417E4B914609DE3FD /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				EFE2D34565BC5F6177CAD0DC /* PBXTargetDependency */,
+			);
+			name = ForConnectClientTests;
+			packageProductDependencies = (
+				5203E139539A28A7B2D0E970 /* ForConnectCore */,
+			);
+			productName = ForConnectClientTests;
+			productReference = B30CCA3BAB2738210AB0E855 /* ForConnectClientTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		60CC924CAFCFDCF51CC3FEAB /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					1B187EB00AD1DED370AACD2A = {
+						ProvisioningStyle = Automatic;
+					};
+					304581CCFBBC88CFD6359904 = {
+						ProvisioningStyle = Automatic;
+					};
+					3269F6EB7CFA5E0EA443025F = {
+						ProvisioningStyle = Automatic;
+					};
+					34257961DD29D78CA7B6FB88 = {
+						ProvisioningStyle = Automatic;
+					};
+					89FFBE7344FC244A33DAF488 = {
+						ProvisioningStyle = Automatic;
+					};
+					91ACDC336ED4B92DFF3D6EC5 = {
+						ProvisioningStyle = Automatic;
+					};
+					C1818B0CC5D0A0816C08EF63 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 336D4E39107D1F4953DEDC83 /* Build configuration list for PBXProject "ForConnect" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = E790841110F1764A3C421EC1;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				93ABF8F1C9FEACAAC1BAF033 /* XCRemoteSwiftPackageReference "WebRTC" */,
+				507C97D24E2B6E0E534B6B4A /* XCLocalSwiftPackageReference "Packages/ForConnectCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = CE4452D9A629471118E37190 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				89FFBE7344FC244A33DAF488 /* ForConnectAuthorization */,
+				304581CCFBBC88CFD6359904 /* ForConnectLockedUseService */,
+				34257961DD29D78CA7B6FB88 /* ForConnectPrivacyGuard */,
+				C1818B0CC5D0A0816C08EF63 /* ForConnectClientTests */,
+				91ACDC336ED4B92DFF3D6EC5 /* ForConnectHost */,
+				3269F6EB7CFA5E0EA443025F /* ForConnectDesktopActivity */,
+				1B187EB00AD1DED370AACD2A /* ForConnectClient */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		10E91BD6EAA7598653DE5659 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4F9AF86E4995CF70C21742CE /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		40D0E4F8B4611BD2AE58F6C0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A21FF9BD285B4488C1392FD3 /* Assets.xcassets in Resources */,
+				43690E443895BF2373974714 /* LockedUseCompatibility.json in Resources */,
+				20504CE7D382297DBDF49B84 /* PrivacyInfo.xcprivacy in Resources */,
+				4BC2AEBA6C2432CADC86CD20 /* WebRTC-BSD.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B93D6B91C49F42F4C387F951 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C90AACD42C4FEAA29BDCD5D4 /* Assets.xcassets in Resources */,
+				C93BD5F050FC2AE737A7E9F9 /* PrivacyInfo.xcprivacy in Resources */,
+				700A2786655364B36490EFEB /* WebRTC-BSD.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		82C8A80EF0F501060B78E66E /* Build terminal helper */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build terminal helper";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "bash \"$SRCROOT/Scripts/embed-terminal.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3DE244B3A006CBBBE76394ED /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8E7670D3DEDB903BC1F9FB66 /* BotChatView.swift in Sources */,
+				30AAEC926E0923530E2C98CB /* CallLog.swift in Sources */,
+				6DECC5AD63BE98C164AA91CA /* CallTranscript.swift in Sources */,
+				481A46CA37EDDC69A1539EF8 /* ChatActivity.swift in Sources */,
+				E6AB5981347C9B02CAAE5BDD /* ChatAttachmentSheet.swift in Sources */,
+				FD1027C20807BBBA8EAB1EE7 /* ChatCommands.swift in Sources */,
+				2FFBD182D50074E985786CBB /* ChatHistoryStore.swift in Sources */,
+				5DE953C255B443AB4D01E90F /* ChatTheme.swift in Sources */,
+				6B8E5C5F8FE37E35B7B3F720 /* ClientApp.swift in Sources */,
+				0B588931388D0BA24DA19B55 /* ClientModel.swift in Sources */,
+				B1A38DB5D10C0938848D1344 /* ClipboardBridge.swift in Sources */,
+				FC2EF7DBA58CA2DE76ED12AE /* DesktopAccessClient.swift in Sources */,
+				D5F01DD2894EF868FCC0B7C3 /* DesktopActivityAttributes.swift in Sources */,
+				634203A249D3ED8C608E543D /* DesktopActivityController.swift in Sources */,
+				E7166FA5D1EAA0DA7E0B99D0 /* DesktopBackgroundPolicy.swift in Sources */,
+				C78FCA6AA4281AC562098410 /* DesktopRelay.swift in Sources */,
+				63518BBFB0504FDFB11BD0FD /* DesktopVideoSurface.swift in Sources */,
+				D28474EFC266149B2F1DAAC1 /* DeviceProjectVoice.swift in Sources */,
+				A640194B358D6451239C218E /* FileTransferChannel.swift in Sources */,
+				F3FAE16CB5111EE8EAE90C55 /* GamepadMapping.swift in Sources */,
+				16428361D0460FE12F316336 /* HEVCCodec.swift in Sources */,
+				5F4566EEA1B447F2F272BA01 /* HelperSigning.swift in Sources */,
+				754E6105DC1946BBE77D5003 /* HostListView.swift in Sources */,
+				61B4FEF1926DDF54B02D3EB2 /* KeychainStore.swift in Sources */,
+				F262532620E027F864BB7960 /* LockedUseClient.swift in Sources */,
+				1860F57C2C7A67FD17B240B5 /* LockedUseServiceProtocol.swift in Sources */,
+				01049197F91ED991FC9EB59F /* NetworkStatus.swift in Sources */,
+				F548BA40E46EFB3AE4B0B826 /* PairingScanner.swift in Sources */,
+				6162B7E6BEF44DF5AA2F363F /* PairingStore.swift in Sources */,
+				1929530D1CE869965C3BCAFE /* ProjectChat.swift in Sources */,
+				A3DC37014DF0C990C4975EBF /* ProjectPhone.swift in Sources */,
+				05E9E326C26F60389812CF2F /* RTCSession.swift in Sources */,
+				62A3622BF90D627AFCD79C71 /* RelayTransport.swift in Sources */,
+				E738035155D6CE2377262A5B /* RemoteInputView.swift in Sources */,
+				104F2815E8A64274A7222D46 /* RemotePlaybackAudio.swift in Sources */,
+				24E47B54C5C64D8F689C8141 /* RemoteTerminal.swift in Sources */,
+				F264BC7B35E934B922CC9686 /* TerminalSessionSheet.swift in Sources */,
+				49DEE45DF9A485308414EBF4 /* TerminalWorkspace.swift in Sources */,
+				7EFEFA0369B20EBFAC036D3C /* VoiceCallStage.swift in Sources */,
+				405693DC1411A30A2DA1A253 /* VoiceFloatingOrb.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		522CCAA335ACCA83DA0EE019 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A5D40B1720C235852D00246A /* AuthorizationInstaller.swift in Sources */,
+				2AE3205D246D934ABD7F0D03 /* HelperSigning.swift in Sources */,
+				62ADCC6AB21E64A0F4514CFA /* LockedUseServiceProtocol.swift in Sources */,
+				9DEF95CA3AE12C291F120911 /* LockedUseSystem.swift in Sources */,
+				5A2CFACEF390EDC42FA53285 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		83D7A5B0D57A3F04CF3A9FAD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				827E4A0DFB3C217D69CEED94 /* AuthorizationPlugin.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		982A1597EDE864B26E3B72FB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BAE050BCDFBB27C595E5F3CD /* ChatHistoryStore.swift in Sources */,
+				8A0348F3C1869B7D8ADECC58 /* ClipboardBridge.swift in Sources */,
+				E31C9808CD2078CEACE07671 /* DesktopAccessClient.swift in Sources */,
+				A70981403A99A3C211A1EB81 /* DesktopRelay.swift in Sources */,
+				E2513EC7645EB074E069E2E5 /* DesktopVideoSurface.swift in Sources */,
+				D87513760824AFAFF7B2CA94 /* FileTransferChannel.swift in Sources */,
+				4EFA98D2BC0A57109D2EC703 /* GamepadMapping.swift in Sources */,
+				53F9AA137EB4FC88A2900061 /* HEVCCodec.swift in Sources */,
+				708D254DA01158FE1542BBA1 /* HelperSigning.swift in Sources */,
+				7A52D11D83AD82C66DF63FDE /* HostApp.swift in Sources */,
+				16566B7C5CA9778007653DDD /* HostInstanceLease.swift in Sources */,
+				131E6861A9F7880E728E6329 /* HostModel.swift in Sources */,
+				00700E46CACEC4D94D8EE375 /* HostRealtimeVoiceBridge.swift in Sources */,
+				E993C046DD30C5BC3B6F2B8D /* HostUpdateReadiness.swift in Sources */,
+				774C2DD8F6B19CE7BBD8BC35 /* InputInjector.swift in Sources */,
+				6C79C40DD8E68863E7783A49 /* KeychainStore.swift in Sources */,
+				E92720D65E3C700E6A152CFB /* LockedUseClient.swift in Sources */,
+				21F06D0EB72D488ADD8A7106 /* LockedUseController.swift in Sources */,
+				F6995FAE7F612E5A8558AD05 /* LockedUseServiceProtocol.swift in Sources */,
+				F4FAF73D092D5E6FE43E7F3E /* LockedUseSystem.swift in Sources */,
+				E93ECEFEB3D89638C35EFBEA /* MacClient.swift in Sources */,
+				06EDAB0F2A6D7CC9139FE901 /* MacClipboardStream.swift in Sources */,
+				141E2465A00D7163C9333B8E /* NetworkStatus.swift in Sources */,
+				D0C29748AA42755B5E33C4ED /* PairingStore.swift in Sources */,
+				63038A461BFA5588AE922B68 /* PrivacyGuardWire.swift in Sources */,
+				B23E8DEFAABB273A07182F15 /* ProjectChat.swift in Sources */,
+				B4CFBCE189A80DEA6F3D2D9B /* ProjectChatHost.swift in Sources */,
+				CCAAB694F63D1EF238156D94 /* RTCSession.swift in Sources */,
+				352A314A9E6FF3111AEE35A9 /* RelayTransport.swift in Sources */,
+				51481BD40BBFDD7323B22D1F /* RemoteTerminal.swift in Sources */,
+				10615F26B3D3778702BC3822 /* ScreenCapture.swift in Sources */,
+				EFEAA6A5CCA95C80AAA7A9FB /* SimulatorDigitizer.m in Sources */,
+				9D5F82E74E8B8BF15C0FD143 /* SimulatorWindow.swift in Sources */,
+				EFC12A5702B5577485E00A26 /* StudioMessages.swift in Sources */,
+				9C8F24A7E0BF1F8466CA7E25 /* StudioMessagesView.swift in Sources */,
+				491EDC73B991703C347F1081 /* SystemAudioDevice.swift in Sources */,
+				642BF0FF2D6CC20E988427C6 /* VirtualDisplayBridge.mm in Sources */,
+				9BC68733D0784712F32AA4AA /* WeChatCommands.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9C970EDB25305EB19BF0A77C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9FFF6728CE5F1854EF4671B8 /* ChatRedesignTests.swift in Sources */,
+				CA38DC719589A278AF3BF3B2 /* DesktopBackgroundTests.swift in Sources */,
+				B02C8A0810EEFAD2C988B6D5 /* DirectDesktopTests.swift in Sources */,
+				4977B62C96DE6EDC01024C25 /* KeyboardTests.swift in Sources */,
+				92940DCC8D0A9BE37B124680 /* LockedUseAuthenticationTests.swift in Sources */,
+				0E5A5A6CEDCDE226F789FEA7 /* PairingTests.swift in Sources */,
+				47A6820CE7B6B09C41EE5878 /* ProjectChatTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E02494367F5904FE0CB1FCDC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C6103327CF8943F38644275D /* DesktopActivityAttributes.swift in Sources */,
+				BCEB182F7F67B3413B840694 /* DesktopActivityWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8E99111E5A42D80617F5330 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0862D5E5DFF3CBE0339CC37A /* HelperSigning.swift in Sources */,
+				850E8204D948E6CCCC47CA3E /* LockedUseServiceProtocol.swift in Sources */,
+				F04260CA6FF49E55A667E063 /* LockedUseSystem.swift in Sources */,
+				EC73FA4D1E71248E24C416E3 /* PrivacyGuardWire.swift in Sources */,
+				01E11BB55347B51C5F942159 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		1AC496B93BE4971E9BCD50DD /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 34257961DD29D78CA7B6FB88 /* ForConnectPrivacyGuard */;
+			targetProxy = CEFCF5F94B187864E360AED4 /* PBXContainerItemProxy */;
+		};
+		9071BC212913D7AABE49EA84 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 304581CCFBBC88CFD6359904 /* ForConnectLockedUseService */;
+			targetProxy = EFED651388AF35918C24204B /* PBXContainerItemProxy */;
+		};
+		DC8EA2326447E730BAEF7B08 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 89FFBE7344FC244A33DAF488 /* ForConnectAuthorization */;
+			targetProxy = 83B6F314ACADD89474965125 /* PBXContainerItemProxy */;
+		};
+		EFE2D34565BC5F6177CAD0DC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1B187EB00AD1DED370AACD2A /* ForConnectClient */;
+			targetProxy = 4976A9F51D408BFA6CA2D493 /* PBXContainerItemProxy */;
+		};
+		F36DDD6A1C5B14CE0C4366A6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3269F6EB7CFA5E0EA443025F /* ForConnectDesktopActivity */;
+			targetProxy = 0606BB0E0FD87D2E4BA365A2 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0C8AD267527D55B141202039 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/Host.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = "Config/Host-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.host;
+				PRODUCT_NAME = ForConnectHost;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = "Native/DisplayBridge/Host-Bridging-Header.h";
+			};
+			name = Debug;
+		};
+		213ABC78A2190D4197F808A2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "org.forconnect.app.privacy-guard";
+				PRODUCT_NAME = ForConnectPrivacyGuard;
+			};
+			name = Release;
+		};
+		2BAE590CF1CDDACDA7872E3A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				OTHER_LDFLAGS = "$(inherited) -framework Security -framework Foundation -framework SystemConfiguration -lbsm";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.authorization;
+				PRODUCT_NAME = ForConnectAuthorization;
+				WRAPPER_EXTENSION = bundle;
+			};
+			name = Release;
+		};
+		2C42A0171B44B45B178499C2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.client.tests;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ForConnectClient.app/ForConnectClient";
+			};
+			name = Debug;
+		};
+		37D67CB268A3EDB3261A5CDB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5201DE6FC52DD0670EA58D23 /* Build.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				FC_APS_ENVIRONMENT = development;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_MODULE_NAME = "$(PRODUCT_NAME:c99extidentifier)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = targeted;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		3EAFDAEE2EC953BB041956DC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @loader_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.client.tests;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ForConnectClient.app/ForConnectClient";
+			};
+			name = Release;
+		};
+		522120F8867FAF7A6E74332E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = "Config/DesktopActivity-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.client.activity;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		6D3F05A033CA87418D903AE8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "org.forconnect.app.locked-use";
+				PRODUCT_NAME = ForConnectLockedUseService;
+			};
+			name = Release;
+		};
+		6F28A82686106705E3A9ADB7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/Client.entitlements;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = "Config/Client-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.client;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		729CC5B2CE825D64C528DB7B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/Host.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = "Config/Host-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.host;
+				PRODUCT_NAME = ForConnectHost;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = "Native/DisplayBridge/Host-Bridging-Header.h";
+			};
+			name = Release;
+		};
+		733902B918B3F0B42740A3AA /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5201DE6FC52DD0670EA58D23 /* Build.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				FC_APS_ENVIRONMENT = production;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_MODULE_NAME = "$(PRODUCT_NAME:c99extidentifier)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = debugging;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = targeted;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		A6B2B6018D260BD6165F2EC7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "org.forconnect.app.privacy-guard";
+				PRODUCT_NAME = ForConnectPrivacyGuard;
+			};
+			name = Debug;
+		};
+		C5EFC7CC993F39F48447E263 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = "Config/DesktopActivity-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.client.activity;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		CB4431DD4D5D0EFCA7D06273 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "org.forconnect.app.locked-use";
+				PRODUCT_NAME = ForConnectLockedUseService;
+			};
+			name = Debug;
+		};
+		D800F7FDAE7D4D9800FED852 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/Client.entitlements;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_FILE = "Config/Client-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.client;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		ECA09644BE6BE73D62EDC795 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				OTHER_LDFLAGS = "$(inherited) -framework Security -framework Foundation -framework SystemConfiguration -lbsm";
+				PRODUCT_BUNDLE_IDENTIFIER = org.forconnect.app.authorization;
+				PRODUCT_NAME = ForConnectAuthorization;
+				WRAPPER_EXTENSION = bundle;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0AD18D1B0C5FB720A130C6AD /* Build configuration list for PBXNativeTarget "ForConnectHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0C8AD267527D55B141202039 /* Debug */,
+				729CC5B2CE825D64C528DB7B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		336D4E39107D1F4953DEDC83 /* Build configuration list for PBXProject "ForConnect" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				37D67CB268A3EDB3261A5CDB /* Debug */,
+				733902B918B3F0B42740A3AA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		434F82CE5C41E1A1E4D02129 /* Build configuration list for PBXNativeTarget "ForConnectPrivacyGuard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A6B2B6018D260BD6165F2EC7 /* Debug */,
+				213ABC78A2190D4197F808A2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		7620E8DA6CA8577D6E10C400 /* Build configuration list for PBXNativeTarget "ForConnectAuthorization" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				ECA09644BE6BE73D62EDC795 /* Debug */,
+				2BAE590CF1CDDACDA7872E3A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		97C303DBEDDAE6FB095F720A /* Build configuration list for PBXNativeTarget "ForConnectClientTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2C42A0171B44B45B178499C2 /* Debug */,
+				3EAFDAEE2EC953BB041956DC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C68322FC432A2AF30BB63B6F /* Build configuration list for PBXNativeTarget "ForConnectClient" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6F28A82686106705E3A9ADB7 /* Debug */,
+				D800F7FDAE7D4D9800FED852 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E1B05078FA6CD6BF2EB6794F /* Build configuration list for PBXNativeTarget "ForConnectDesktopActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				522120F8867FAF7A6E74332E /* Debug */,
+				C5EFC7CC993F39F48447E263 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		ED96A80776926C18B9A2E591 /* Build configuration list for PBXNativeTarget "ForConnectLockedUseService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CB4431DD4D5D0EFCA7D06273 /* Debug */,
+				6D3F05A033CA87418D903AE8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		507C97D24E2B6E0E534B6B4A /* XCLocalSwiftPackageReference "Packages/ForConnectCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ForConnectCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		93ABF8F1C9FEACAAC1BAF033 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 156.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		41AE96C08C718EA582339C34 /* ForConnectCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ForConnectCore;
+		};
+		5203E139539A28A7B2D0E970 /* ForConnectCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ForConnectCore;
+		};
+		8BDE0C08D2BF1D381CCA0076 /* ForConnectCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ForConnectCore;
+		};
+		AB978EC276E9A4B55FB22899 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 93ABF8F1C9FEACAAC1BAF033 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+		BD32195D4AFA27BFAC57C982 /* ForConnectCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ForConnectCore;
+		};
+		DD0D98D84B002DE61F3125C1 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 93ABF8F1C9FEACAAC1BAF033 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+		EE1C3840004DC91319F2705F /* ForConnectCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ForConnectCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 60CC924CAFCFDCF51CC3FEAB /* Project object */;
+}
