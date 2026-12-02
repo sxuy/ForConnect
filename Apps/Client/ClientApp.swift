@@ -39,30 +39,31 @@ struct ClientRoot: View {
     @State private var showPairingLink = false
     @State private var showNetworkDiagnostics = false
     @State private var showVideoSettings = false
-    @State private var showTrackpad = false
-    @State private var showOperations = false
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var selection: String?
     @State private var compactColumn: NavigationSplitViewColumn
     @State private var showCalls = false
-    @State private var showPadTrackpad = false
+    @FocusState private var desktopChatInputFocused: Bool
     @State private var showDesktopChat = false
     @State private var hasUnreadDesktopChat = false
-    @State private var pendingVoiceHostID: String?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var showsDesktopChatList = false
+    private var usesDesktopColumns: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular && model.presentsDesktop
+    }
+
     @State private var desktopCallID: UUID?
     @State private var desktopConnectedAt: Date?
-    init(model: ClientModel, trackpadExpanded: Bool = false, settingsPresented: Bool = false) {
+    init(model: ClientModel, settingsPresented: Bool = false) {
         self.model = model
         _chat = ObservedObject(wrappedValue: model.chat)
         _feed = ObservedObject(wrappedValue: model.live)
-        _showTrackpad = State(initialValue: trackpadExpanded)
         _showVideoSettings = State(initialValue: settingsPresented)
         _selection = State(initialValue: model.chatHost ?? model.hosts.first(where: { $0.hostID != nil })?.hostID)
         _compactColumn = State(initialValue: .sidebar)
     }
     var body: some View {
         ZStack {
-            if model.presentsDesktop {
+            if model.presentsDesktop && !usesDesktopColumns {
                 desktopCall
                     .transition(.move(edge: .bottom))
                     .zIndex(1)
@@ -80,6 +81,9 @@ struct ClientRoot: View {
             }
         }
         .onChange(of: model.presentsDesktop) { _, presented in desktopCallChanged(presented) }
+        .onChange(of: usesDesktopColumns) { _, columns in
+            if columns { showDesktopChat = false }
+        }
         .onChange(of: model.connected) { _, connected in
             if connected, model.presentsDesktop, desktopConnectedAt == nil { desktopConnectedAt = Date() }
         }
@@ -88,19 +92,10 @@ struct ClientRoot: View {
                 hasUnreadDesktopChat = true
             }
         }
-        .onChange(of: model.chat.ready) { _, ready in
-            guard ready, let pendingID = pendingVoiceHostID, model.chat.hostID == pendingID else { return }
-            pendingVoiceHostID = nil
-            dialCurrentOrDefaultProject()
-        }
         .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                if model.presentsDesktop && model.connected {
-                    model.pasteFiles(urls)
-                } else {
-                    model.sendFilesToHost(urls, host: currentHost, purpose: .downloads)
-                }
+                model.sendFilesToHost(urls, host: currentHost, purpose: .downloads)
             case .failure(let error): model.notice = error.localizedDescription
             }
         }
@@ -115,24 +110,12 @@ struct ClientRoot: View {
         .terminalSheet(chat, isPresented: $showVideoSettings) { videoSettings }
         .terminalSheet(chat, isPresented: $showPairingLink) { pairingLinkSheet }
         .terminalSheet(chat, isPresented: $showNetworkDiagnostics) { networkDiagnostics }
-        .terminalSheet(chat, isPresented: $showTrackpad) { trackpadSheet }
-        .terminalSheet(chat, isPresented: $showCalls) { CallLogView(log: model.callLog, redial: redial) }
+        .terminalSheet(chat, isPresented: $showCalls) { CallLogView(log: model.callLog) }
         .terminalSheet(chat, isPresented: $chat.showSyncSelectionSheet) {
             SyncSelectionSheet(chat: chat)
         }
         .terminalSheet(chat, isPresented: $chat.showVoiceSetupGuide) {
             VoiceSetupGuideSheet(chat: chat, hostName: currentHost?.name ?? "Mac")
-        }
-        .terminalSheet(chat, isPresented: $showDesktopChat) {
-            DesktopQuickChatSheet(
-                model: model,
-                chat: model.chat,
-                hostName: model.selected?.name ?? currentHost?.name ?? "Mac",
-                hardwareModel: model.selected?.hardwareModel ?? currentHost?.hardwareModel
-            )
-            .presentationDetents([.fraction(0.45), .large])
-            .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.45)))
-            .presentationDragIndicator(.visible)
         }
         .alert("确认远程桌面", isPresented: $model.showDisplayConfirmation) {
             Button("画面正常，保持关闭家中屏幕") { model.confirmDisplay() }
@@ -150,23 +133,61 @@ struct ClientRoot: View {
     // MARK: Chat shell
 
     private var chatShell: some View {
-        NavigationSplitView(preferredCompactColumn: $compactColumn) {
-            HostListView(
-                model: model,
-                chat: model.chat,
-                log: model.callLog,
-                selection: $selection,
-                actions: roomActions,
-                startVoice: { host in startVoiceFromList(host) },
-                openSession: {
-                    model.chat.markRoomEntered()
-                    compactColumn = .detail
-                },
-                pairingCode: { showPairingLink = true },
-                recentCalls: { showCalls = true }
-            )
-        } detail: {
-            NavigationStack {
+        Group {
+            if usesDesktopColumns {
+                TabletDesktopWorkspace(showsList: showsDesktopChatList) {
+                    hostList
+                } room: {
+                    chatRoom
+                } desktop: {
+                    NavigationStack {
+                        if model.showingSimulator { phoneSession } else { tabletSession }
+                    }
+                    .environment(\.colorScheme, .dark)
+                }
+            } else {
+                NavigationSplitView(preferredCompactColumn: $compactColumn) {
+                    hostList
+                } detail: {
+                    chatRoom
+                }
+            }
+        }
+        .onChange(of: selection) { previous, id in selectHost(id, previous: previous) }
+        .onChange(of: compactColumn) { _, col in
+            if col == .detail {
+                model.chat.markRoomEntered()
+            }
+        }
+        .onChange(of: model.chatHost) { _, id in if let id, selection != nil, selection != id { selection = id } }
+        .onChange(of: feed.active) { _, active in if active { showCallHost() } }
+        .onChange(of: model.hosts.map(\.id)) { _, _ in
+            if model.chatHost == nil, let id = model.hosts.first(where: { $0.hostID != nil })?.hostID {
+                selection = id
+                _ = model.openChat(id)
+            }
+        }
+    }
+
+    private var hostList: some View {
+        HostListView(
+            model: model,
+            chat: model.chat,
+            log: model.callLog,
+            selection: $selection,
+            actions: roomActions,
+            openSession: {
+                model.chat.markRoomEntered()
+                compactColumn = .detail
+            },
+            pairingCode: { showPairingLink = true },
+            recentCalls: { showCalls = true }
+        )
+    }
+
+    private var chatRoom: some View {
+        NavigationStack {
+            Group {
                 if let host = currentHost, model.chat.room != nil {
                     BotChatView(model: model, chat: model.chat, feed: feed, log: model.callLog, host: host, actions: roomActions)
                         .id("\(host.id)-\(model.chat.room?.uuidString ?? "none")")
@@ -195,19 +216,17 @@ struct ClientRoot: View {
                     }
                 }
             }
-        }
-        .onChange(of: selection) { previous, id in selectHost(id, previous: previous) }
-        .onChange(of: compactColumn) { _, col in
-            if col == .detail {
-                model.chat.markRoomEntered()
-            }
-        }
-        .onChange(of: model.chatHost) { _, id in if let id, selection != nil, selection != id { selection = id } }
-        .onChange(of: feed.active) { _, active in if active { showCallHost() } }
-        .onChange(of: model.hosts.map(\.id)) { _, _ in
-            if model.chatHost == nil, let id = model.hosts.first(where: { $0.hostID != nil })?.hostID {
-                selection = id
-                _ = model.openChat(id)
+            .toolbar {
+                if usesDesktopColumns {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            withAnimation { showsDesktopChatList.toggle() }
+                        } label: {
+                            Label(showsDesktopChatList ? "收起聊天列表" : "展开聊天列表", systemImage: "sidebar.left")
+                        }
+                        .accessibilityIdentifier("desktop.chatList.toggle")
+                    }
+                }
             }
         }
     }
@@ -252,6 +271,7 @@ struct ClientRoot: View {
     }
 
     private func startVideo(_ host: SavedHost) {
+        guard !model.presentsDesktop else { return }
         guard model.chat.callID == nil else { model.notice = "请先结束语音通话。"; return }
         if let hid = host.hostID, model.chatHost != hid {
             _ = model.openChat(hid)
@@ -260,50 +280,9 @@ struct ClientRoot: View {
         model.connect(host)
     }
 
-    private func startVoiceFromList(_ host: SavedHost) {
-        guard let hid = host.hostID else {
-            model.notice = "该配对记录为旧版本，请重新扫描二维码配对。"
-            return
-        }
-        guard !model.presentsDesktop else {
-            model.notice = "请先结束视频通话。"
-            return
-        }
-        selection = hid
-        compactColumn = .detail
-        if model.chatHost != hid {
-            guard model.openChat(hid) else { return }
-        }
-        if model.chat.hostID == hid && model.chat.ready {
-            dialCurrentOrDefaultProject()
-        } else {
-            pendingVoiceHostID = hid
-        }
-    }
-
-    private func dialCurrentOrDefaultProject() {
-        let chat = model.chat
-        guard chat.ready, chat.callID == nil else { return }
-        if let room = chat.room, let project = chat.project {
-            chat.dial(project, room: room)
-        } else if let first = chat.project ?? chat.projects.first?.id {
-            chat.dial(first)
-        } else {
-            model.notice = "主机上暂未配置可拨打的工作项目。"
-        }
-    }
-
-    private func redial(_ entry: CallLogEntry) {
-        guard let host = model.hosts.first(where: { $0.hostID == entry.hostID }) else { model.notice = "这台主机已移除。"; return }
-        switch entry.kind {
-        case .video: startVideo(host)
-        case .voice:
-            startVoiceFromList(host)
-        }
-    }
-
     private func desktopCallChanged(_ presented: Bool) {
         if presented {
+            showsDesktopChatList = false
             guard desktopCallID == nil else { return }
             let id = UUID(); desktopCallID = id
             desktopConnectedAt = model.connected ? Date() : nil
@@ -316,23 +295,52 @@ struct ClientRoot: View {
             model.callLog.begin(call: id, kind: .video, hostID: host?.hostID ?? host?.id ?? "", hostName: host?.name ?? "Mac")
         } else if let id = desktopCallID {
             model.callLog.finish(call: id, connectedAt: desktopConnectedAt)
-            desktopCallID = nil; desktopConnectedAt = nil; showPadTrackpad = false; showDesktopChat = false; hasUnreadDesktopChat = false
+            desktopCallID = nil; desktopConnectedAt = nil; showDesktopChat = false; hasUnreadDesktopChat = false
         }
     }
 
     // MARK: Video call (remote desktop)
 
-    @ViewBuilder private var desktopCall: some View {
-        if UIDevice.current.userInterfaceIdiom == .pad && !model.showingSimulator {
-            NavigationStack { tabletSession }
-                .overlay(alignment: .bottomLeading) {
-                    if showPadTrackpad, model.video != nil, !model.showKeyboard {
-                        virtualTrackpad(height: 200).frame(maxWidth: 340).padding(16)
+    private var desktopCall: some View {
+        GeometryReader { geometry in
+            let gap: CGFloat = showDesktopChat ? 6 : 0
+            VStack(spacing: gap) {
+                NavigationStack {
+                    if UIDevice.current.userInterfaceIdiom == .pad && !model.showingSimulator {
+                        tabletSession
+                    } else {
+                        phoneSession
                     }
                 }
-        } else {
-            NavigationStack { phoneSession }
+                .frame(height: showDesktopChat ? max(0, geometry.size.height - gap) * 0.45 : geometry.size.height)
+                .clipShape(RoundedRectangle(cornerRadius: showDesktopChat ? 16 : 0))
+
+                if showDesktopChat {
+                    DesktopQuickChatPanel(
+                        model: model, chat: chat,
+                        hostName: model.selected?.name ?? currentHost?.name ?? "Mac",
+                        hardwareModel: model.selected?.hardwareModel ?? currentHost?.hardwareModel,
+                        close: { showDesktopChat = false }, inputFocused: $desktopChatInputFocused
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .transition(.move(edge: .bottom))
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: showDesktopChat)
         }
+        .ignoresSafeArea(.container, edges: model.showingSimulator ? .all : [])
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    private func toggleDesktopChat() {
+        model.showKeyboard = false
+        hasUnreadDesktopChat = false
+        showDesktopChat.toggle()
+    }
+
+    private func toggleDesktopKeyboard() {
+        desktopChatInputFocused = false
+        model.showKeyboard.toggle()
     }
 
     private var desktopCallStatus: some View {
@@ -384,24 +392,9 @@ struct ClientRoot: View {
         }
     }
     private var phoneSession: some View {
-        let landscape = verticalSizeClass == .compact
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             desktop
                 .overlay(alignment: .topLeading) { if !model.showingSimulator { sessionNetworkBadge.padding(6) } }
-                .overlay(alignment: landscape ? .trailing : .bottom) {
-                    if showOperations && !model.showingSimulator {
-                        GeometryReader { geometry in
-                            ZStack(alignment: landscape ? .trailing : .bottom) {
-                                Color.black.opacity(0.22)
-                                    .onTapGesture { showOperations = false }
-                                    .accessibilityHidden(true)
-                                operationsPanel
-                                    .frame(width: landscape ? min(310, geometry.size.width) : geometry.size.width,
-                                           height: landscape ? geometry.size.height : min(330, geometry.size.height))
-                            }
-                        }
-                    }
-                }
             if !model.showingSimulator { phoneControls }
         }
         .ignoresSafeArea(.container, edges: model.showingSimulator ? .all : [])
@@ -415,14 +408,13 @@ struct ClientRoot: View {
             }
         }
         .onChange(of: model.showingSimulator) { _, active in
-            if active { showOperations = false; showTrackpad = false; showVideoSettings = false; showDesktopChat = false }
+            if active { showVideoSettings = false; showDesktopChat = false }
         }
         .background(.black)
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
-        .preferredColorScheme(.dark)
-        .onDisappear { showOperations = false }
+        .preferredColorScheme(usesDesktopColumns ? nil : .dark)
     }
 
     private var sessionNetworkBadge: some View {
@@ -438,42 +430,19 @@ struct ClientRoot: View {
 
     private var simulatorButton: some View {
         controlButton("模拟器", icon: "iphone.gen3") {
-            showOperations = false
-            showPadTrackpad = false
-            showDesktopChat = false
             model.showKeyboard = false
             model.enterSimulator()
-        }.disabled(!model.connected)
+        }.disabled(!model.connected || showDesktopChat)
+        .opacity(showDesktopChat ? 0.4 : 1)
     }
 
     private var phoneControls: some View {
         let buttons = HStack(spacing: 0) {
-            controlButton("聊天", icon: "bubble.left.and.bubble.right", active: showDesktopChat, badge: hasUnreadDesktopChat) {
-                showOperations = false
-                model.showKeyboard = false
-                hasUnreadDesktopChat = false
-                showDesktopChat.toggle()
-            }
-            controlButton("触控板", icon: "rectangle.and.hand.point.up.left") {
-                showOperations = false
-                model.showKeyboard = false
-                showDesktopChat = false
-                showTrackpad = true
-            }
-            controlButton("键盘", icon: "keyboard", active: model.showKeyboard) {
-                showOperations = false
-                showDesktopChat = false
-                model.showKeyboard.toggle()
-            }
+            controlButton("聊天", icon: "bubble.left.and.bubble.right", active: showDesktopChat, badge: hasUnreadDesktopChat,
+                          action: toggleDesktopChat)
+            controlButton("键盘", icon: "keyboard", active: model.showKeyboard, action: toggleDesktopKeyboard)
             if !model.privateDesktop { simulatorButton }
-            controlButton("操作", icon: "ellipsis.circle", active: showOperations) {
-                model.showKeyboard = false
-                showDesktopChat = false
-                showOperations.toggle()
-            }
             controlButton("结束", icon: "phone.down.fill", tint: .red) {
-                showOperations = false
-                showDesktopChat = false
                 model.disconnect()
             }
         }
@@ -511,44 +480,6 @@ struct ClientRoot: View {
         .accessibilityShowsLargeContentViewer()
     }
 
-    private var operationsPanel: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("操作").font(.headline)
-                Spacer()
-                Button("退出远控", role: .destructive) {
-                    showOperations = false
-                    model.disconnect()
-                }.font(.subheadline).frame(minHeight: 44)
-                Button { showOperations = false } label: {
-                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                }.accessibilityLabel("收起操作")
-            }.padding(.leading, 16)
-            Divider()
-            Form {
-                Section {
-                    Picker("桌面手势", selection: $model.trackpadMode) {
-                        Text("直接触控").tag(false)
-                        Text("触控板").tag(true)
-                    }.pickerStyle(.segmented)
-                }
-                Section {
-                    Button {
-                        showOperations = false
-                        showVideoSettings = true
-                    } label: {
-                        Label("桌面设置", systemImage: "gearshape")
-                    }
-                    clipboardActions
-                    Menu("快捷键", systemImage: "command") { shortcutActions }
-                    RemoteLockButton(access: model.desktopAccess)
-                    Button("恢复家中显示器") { model.restoreDisplays() }
-                }
-            }.scrollContentBackground(.hidden)
-        }
-        .background(Color(uiColor: .secondarySystemBackground))
-    }
-
     private var tabletSession: some View {
         desktop
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -568,33 +499,21 @@ struct ClientRoot: View {
                     desktopCallStatus.font(.subheadline)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        hasUnreadDesktopChat = false
-                        showDesktopChat.toggle()
-                    } label: {
-                        Label("聊天", systemImage: "bubble.left.and.bubble.right")
+                    if !usesDesktopColumns {
+                        Button(action: toggleDesktopChat) {
+                            Label("聊天", systemImage: "bubble.left.and.bubble.right")
+                        }
                     }
                     keyboardButton
-                    Button { showPadTrackpad.toggle() } label: { Label("触控板", systemImage: "rectangle.and.hand.point.up.left") }
                     settingsButton.labelStyle(.iconOnly)
-                    sessionMenu
                 }
             }
-            .background(.black).preferredColorScheme(.dark).persistentSystemOverlays(.hidden)
-    }
-    private var trackpadSheet: some View {
-        NavigationStack {
-            virtualTrackpad().padding()
-                .navigationTitle("虚拟触控板")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showTrackpad = false } } }
-        }
-        .presentationDetents([.medium, .large])
+            .background(.black).preferredColorScheme(usesDesktopColumns ? nil : .dark).persistentSystemOverlays(.hidden)
     }
     private var desktop: some View {
         ZStack {
             Color.black
-            RemoteDesktopView(model: model).allowsHitTesting(model.connected)
+            RemoteDesktopView(model: model, sharesWindowWithChat: usesDesktopColumns, chatInputFocused: desktopChatInputFocused).allowsHitTesting(model.connected)
             if !model.connected {
                 if model.connectionState.phase == .needsAttention {
                     VStack {
@@ -609,53 +528,12 @@ struct ClientRoot: View {
         }.clipped()
     }
     private var keyboardButton: some View {
-        Button { model.showKeyboard.toggle() } label: {
+        Button(action: toggleDesktopKeyboard) {
             Image(systemName: model.showKeyboard ? "keyboard.chevron.compact.down" : "keyboard")
         }.accessibilityLabel("键盘")
     }
     private var settingsButton: some View {
         Button { showVideoSettings = true } label: { Label("设置", systemImage: "gearshape") }
-    }
-    private var sessionMenu: some View {
-        Menu {
-            clipboardActions
-            Divider()
-            shortcutActions
-            Divider()
-            RemoteLockButton(access: model.desktopAccess)
-            Button("恢复家中显示器") { model.restoreDisplays() }
-        } label: {
-            Label("更多", systemImage: "ellipsis.circle")
-        }
-    }
-    @ViewBuilder private var clipboardActions: some View {
-        Button { model.copyRemote() } label: { Label("复制", systemImage: "doc.on.doc") }
-        Button { model.pasteFromKeyboard() } label: { Label("粘贴", systemImage: "doc.on.clipboard") }
-        Menu {
-            Button("选择文件粘贴到远端") { showFilePicker = true }
-            Button("保存收到的文件（\(model.receivedFiles.count)）") { showFileExport = true }.disabled(model.receivedFiles.isEmpty)
-        } label: { Label("文件", systemImage: "folder") }
-    }
-    @ViewBuilder private var shortcutActions: some View {
-        keyButton("Esc", 41); keyButton("Tab", 43); keyButton("⌘Tab", 43, .command)
-        keyButton("切换输入法", 44, .control)
-        keyButton("⌘Space", 44, .command); keyButton("⌘Z", 29, .command)
-        keyButton("←", 80); keyButton("↑", 82); keyButton("↓", 81); keyButton("→", 79)
-    }
-    private func virtualTrackpad(height: CGFloat? = nil) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.07))
-            ViewThatFits(in: .vertical) {
-                VStack(spacing: 5) {
-                    Image(systemName: "hand.draw").font(.title2)
-                    Text("单指移动 · 轻点点击").font(.caption2)
-                    Text("双指滚动 / 右键 · 双击按住拖拽").font(.caption2)
-                }
-                Text("虚拟触控板").font(.caption)
-            }.padding(8).foregroundStyle(.secondary).allowsHitTesting(false)
-            VirtualTrackpad(model: model).allowsHitTesting(model.connected)
-        }.frame(maxWidth: .infinity).frame(height: height)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
     }
     private var videoSettings: some View {
         NavigationStack {
@@ -690,8 +568,78 @@ struct ClientRoot: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showVideoSettings = false } } }
         }.presentationDetents([.medium, .large])
     }
-    private func keyButton(_ title: String, _ hid: UInt16, _ modifiers: KeyModifiers = []) -> some View {
-        Button(title) { model.shortcut(hid: hid, modifiers: modifiers) }
+
+}
+
+struct TabletDesktopWorkspace<Sidebar: View, Room: View, Desktop: View>: View {
+    let showsList: Bool
+    @ViewBuilder var sidebar: () -> Sidebar
+    @ViewBuilder var room: () -> Room
+    @ViewBuilder var desktop: () -> Desktop
+    @Environment(\.openTerminalWindow) private var openTerminal
+    @Environment(\.activateTerminalHost) private var activateHost
+
+    var body: some View {
+        GeometryReader { geometry in
+            let sidebarWidth = min(260, geometry.size.width * 0.22)
+            let desktopWidth = (geometry.size.width - (showsList ? sidebarWidth : 0)) * 0.4
+            HStack(spacing: 0) {
+                TabletChatSplit(
+                    showsList: showsList, sidebarWidth: sidebarWidth,
+                    sidebar: NavigationStack { sidebar() }
+                        .environment(\.openTerminalWindow, openTerminal)
+                        .environment(\.activateTerminalHost, activateHost),
+                    room: room()
+                        .environment(\.openTerminalWindow, openTerminal)
+                        .environment(\.activateTerminalHost, activateHost)
+                )
+                Divider()
+                desktop().frame(width: desktopWidth).clipped()
+            }
+        }
+    }
+}
+
+/// Explicit tile mode keeps the sidebar beside the room in portrait iPad windows.
+private struct TabletChatSplit<Sidebar: View, Room: View>: UIViewControllerRepresentable {
+    let showsList: Bool
+    let sidebarWidth: CGFloat
+    let sidebar: Sidebar
+    let room: Room
+
+    final class Coordinator {
+        let sidebar: UIHostingController<Sidebar>
+        let room: UIHostingController<Room>
+        init(_ split: TabletChatSplit) {
+            sidebar = UIHostingController(rootView: split.sidebar)
+            room = UIHostingController(rootView: split.room)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UISplitViewController {
+        let split = UISplitViewController(style: .doubleColumn)
+        split.preferredSplitBehavior = .tile
+        split.displayModeButtonVisibility = .never
+        split.presentsWithGesture = false
+        for (column, host) in [(UISplitViewController.Column.primary, context.coordinator.sidebar as UIViewController),
+                               (.secondary, context.coordinator.room as UIViewController)] {
+            let navigation = UINavigationController(rootViewController: host)
+            navigation.setNavigationBarHidden(true, animated: false)
+            split.setViewController(navigation, for: column)
+        }
+        return split
+    }
+
+    func updateUIViewController(_ split: UISplitViewController, context: Context) {
+        context.coordinator.sidebar.rootView = sidebar
+        context.coordinator.room.rootView = room
+        split.minimumPrimaryColumnWidth = sidebarWidth
+        split.maximumPrimaryColumnWidth = sidebarWidth
+        split.preferredPrimaryColumnWidth = sidebarWidth
+        let mode: UISplitViewController.DisplayMode = showsList ? .oneBesideSecondary : .secondaryOnly
+        if split.preferredDisplayMode != mode { split.preferredDisplayMode = mode }
     }
 }
 
@@ -703,22 +651,21 @@ private struct ClipboardFileExporter: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }
 
-/// Compact Telegram-styled chat bottom sheet inside Remote Desktop so users can watch/operate the Mac and chat simultaneously.
-private struct DesktopQuickChatSheet: View {
+private struct DesktopQuickChatPanel: View {
     private static let bottomAnchorID = "quick-chat-bottom-anchor"
 
     @ObservedObject var model: ClientModel
     @ObservedObject var chat: ProjectChatClient
     let hostName: String
     let hardwareModel: String?
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var awaitingSince: Date?
     @State private var showMenu = false
     @State private var snapScrollToken: UInt64 = 1
     @State private var animateScrollToken: UInt64 = 0
     @Environment(\.openTerminalWindow) private var openTerminalWindow
-    @FocusState private var inputFocused: Bool
+    @FocusState.Binding var inputFocused: Bool
 
     private var projectName: String? {
         chat.projects.first { $0.id == chat.project }?.name
@@ -821,7 +768,7 @@ private struct DesktopQuickChatSheet: View {
             .accessibilityLabel("打开独立终端")
 
             Button {
-                dismiss()
+                close()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))
@@ -928,6 +875,7 @@ private struct DesktopQuickChatSheet: View {
                 }
             }
             .onChange(of: inputFocused) { _, isFocused in
+                if isFocused { model.showKeyboard = false }
                 if isFocused {
                     animateScrollToken &+= 1
                 }

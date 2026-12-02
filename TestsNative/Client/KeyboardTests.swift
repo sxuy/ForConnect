@@ -156,6 +156,95 @@ import ForConnectCore
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone navigation is validated on the iPhone simulator.")
         try await assertSessionLayout(size: CGSize(width: 667, height: 320), largeText: true)
     }
+    func testTabletOpensDesktopAndSimulatorBesideWiderChatRoom() async throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad)
+        let model = ClientModel()
+        let host = SavedHost(address: "localhost", name: "Layout Mac", port: 443, fingerprint: "layout", hostID: "layout")
+        model.hosts = [host]
+        model.chatHost = host.id
+        model.chat.room = UUID()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let root = UIHostingController(rootView: ClientRoot(model: model))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; model.video = nil }
+        let factory = RTCPeerConnectionFactory()
+        model.video = factory.videoTrack(with: factory.videoSource(), trackId: "column-layout")
+
+        func controllers(_ vc: UIViewController) -> [UIViewController] { [vc] + vc.children.flatMap(controllers) }
+        for simulator in [false, true] {
+            if simulator {
+                model.displayCaptureSurface(.init(id: UUID(), simulator: true, width: 390, height: 844))
+            }
+            try await Task.sleep(for: .milliseconds(800))
+            root.view.layoutIfNeeded()
+            let split = try XCTUnwrap(controllers(root).compactMap { $0 as? UISplitViewController }.first)
+            XCTAssertEqual(split.style, .doubleColumn)
+            XCTAssertEqual(split.displayMode, .secondaryOnly)
+            let desktop = try XCTUnwrap(controllers(root).compactMap { $0 as? RemoteDesktopController }.first)
+            let bounds = desktop.canvas.convert(desktop.canvas.bounds, to: window)
+            XCTAssertEqual(bounds.midX / window.bounds.width, 0.8, accuracy: 0.06)
+            XCTAssertEqual(bounds.width / window.bounds.width, 0.4, accuracy: 0.08)
+            if simulator {
+                func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+                let buttons = descendants(root.view).compactMap { $0 as? UIButton }
+                for label in ["回到模拟器主屏幕", "退出沉浸式模拟器"] {
+                    let button = try XCTUnwrap(buttons.first { $0.accessibilityLabel == label })
+                    let rect = button.convert(button.bounds, to: window)
+                    XCTAssertGreaterThanOrEqual(rect.minX, bounds.minX)
+                    XCTAssertLessThanOrEqual(rect.maxX, bounds.maxX + 1)
+                    let hit = window.hitTest(CGPoint(x: rect.midX, y: rect.midY), with: nil)
+                    XCTAssertTrue(hit === button || hit?.isDescendant(of: button) == true)
+                }
+            }
+        }
+    }
+
+    func testTabletSidebarTilesBesideRoomWhenExpanded() async throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad)
+        final class Layout: ObservableObject {
+            @Published var showsList = false
+        }
+        struct Screen: View {
+            @ObservedObject var layout: Layout
+            var body: some View {
+                TabletDesktopWorkspace(showsList: layout.showsList) {
+                    Text("列表")
+                } room: {
+                    NavigationStack { Text("聊天室") }
+                } desktop: {
+                    Color.black
+                }
+            }
+        }
+        let layout = Layout()
+        let root = UIHostingController(rootView: Screen(layout: layout))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(500))
+        layout.showsList = true
+        try await Task.sleep(for: .milliseconds(700))
+        func controllers(_ vc: UIViewController) -> [UIViewController] { [vc] + vc.children.flatMap(controllers) }
+        let split = try XCTUnwrap(controllers(root).compactMap { $0 as? UISplitViewController }.first)
+        XCTAssertEqual(split.displayMode, .oneBesideSecondary)
+        let list = try XCTUnwrap(split.viewController(for: .primary)?.view)
+        let room = try XCTUnwrap(split.viewController(for: .secondary)?.view)
+        let listBounds = list.convert(list.bounds, to: window)
+        let roomBounds = room.convert(room.safeAreaLayoutGuide.layoutFrame, to: window)
+        XCTAssertGreaterThan(listBounds.maxX, 100)
+        XCTAssertGreaterThan(roomBounds.width, 200)
+        XCTAssertLessThanOrEqual(listBounds.maxX, roomBounds.minX + 1)
+        XCTAssertGreaterThan(window.bounds.width - roomBounds.maxX, 200)
+        layout.showsList = false
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(split.displayMode, .secondaryOnly)
+        XCTAssertEqual(split.view.bounds.width / window.bounds.width, 0.6, accuracy: 0.02)
+    }
+
     func testTabletKeepsDesktopAndKeyboardCompositionAvailable() async throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "Tablet layout is validated on the iPad simulator.")
         let model = ClientModel(), factory = RTCPeerConnectionFactory()
@@ -275,8 +364,8 @@ import ForConnectCore
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone navigation is validated on the iPhone simulator.")
         try await assertSessionLayout(size: CGSize(width: 390, height: 844), largeText: false)
     }
-    func testSimulatorUsesFullClientInBothOrientations() async throws {
-        let portrait = UIDevice.current.userInterfaceIdiom == .pad ? CGSize(width: 1024, height: 1366) : CGSize(width: 390, height: 844)
+    func testCompactSimulatorUsesFullClientInBothOrientations() async throws {
+        let portrait = CGSize(width: 390, height: 844)
         for size in [portrait, CGSize(width: portrait.height, height: portrait.width)] {
             try await assertSessionLayout(size: size, largeText: size == portrait, simulator: true)
         }
@@ -300,6 +389,7 @@ import ForConnectCore
         defer { window.isHidden = true; model.video = nil }
         parent.addChild(controller)
         controller.traitOverrides.verticalSizeClass = size.width > size.height ? .compact : .regular
+        if simulator { controller.traitOverrides.horizontalSizeClass = .compact }
         controller.safeAreaRegions = []
         if simulator {
             controller.additionalSafeAreaInsets = size.width > size.height

@@ -6,8 +6,14 @@ import ForConnectCore
 
 struct RemoteDesktopView: UIViewControllerRepresentable {
     @ObservedObject var model: ClientModel
+    var sharesWindowWithChat = false
+    var chatInputFocused = false
     func makeUIViewController(context: Context) -> RemoteDesktopController { RemoteDesktopController(model: model) }
-    func updateUIViewController(_ controller: RemoteDesktopController, context: Context) { controller.update() }
+    func updateUIViewController(_ controller: RemoteDesktopController, context: Context) {
+        controller.sharesWindowWithChat = sharesWindowWithChat
+        controller.chatInputFocused = chatInputFocused
+        controller.update()
+    }
 }
 
 struct SimulatorControls: UIViewRepresentable {
@@ -52,7 +58,10 @@ struct SimulatorControls: UIViewRepresentable {
     private var lastHardwareKeyboard: Bool?
     private var observers: [NSObjectProtocol] = []
     private var keyboardUpdateScheduled = false
+    var sharesWindowWithChat = false
+    var chatInputFocused = false
     private var keyboardFocusAllowed = false
+    private var requestedSoftwareFocus = false
     init(model: ClientModel, textInput: RemoteTextInput? = nil,
          hardwareKeyboardAvailable: @escaping () -> Bool = { GCKeyboard.coalesced != nil }) {
         self.model = model; self.textInput = textInput ?? RemoteTextInput(); self.hardwareKeyboardAvailable = hardwareKeyboardAvailable
@@ -95,7 +104,7 @@ struct SimulatorControls: UIViewRepresentable {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         keyboardFocusAllowed = true
-        if UIDevice.current.userInterfaceIdiom == .pad && !model.showingSimulator { view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) }
+        if !sharesWindowWithChat && UIDevice.current.userInterfaceIdiom == .pad && !model.showingSimulator { view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) }
         updateKeyboard()
     }
     override func viewWillDisappear(_ animated: Bool) {
@@ -141,9 +150,15 @@ struct SimulatorControls: UIViewRepresentable {
             textInput.inputAccessoryView = software ? textInput.dismissBar : nil
             textInput.reloadInputViews()
         }
-        if software || hardware {
+        if !software { requestedSoftwareFocus = false }
+        if !chatInputFocused && (software || hardware) {
             guard keyboardFocusAllowed, textInput.window != nil else { return }
-            if !textInput.isFirstResponder { textInput.becomeFirstResponder() }
+            // In a shared iPad window, a desktop tap claims hardware keys.
+            // Cursor refreshes must leave the chat field or sidebar search focused.
+            if !textInput.isFirstResponder && (!sharesWindowWithChat || (software && !requestedSoftwareFocus)) {
+                textInput.becomeFirstResponder()
+            }
+            requestedSoftwareFocus = software && (requestedSoftwareFocus || textInput.isFirstResponder)
         } else if textInput.isFirstResponder { textInput.resignFirstResponder() }
     }
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }

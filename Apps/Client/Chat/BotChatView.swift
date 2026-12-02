@@ -168,11 +168,11 @@ struct BotChatView: View {
     private var roomSubtitle: String? {
         if feed.active { return "语音通话中" }
         if awaitingSince != nil { return "正在输入…" }
-        if desktopActive { return "视频通话中" }
+        if desktopActive && model.selected?.id == host.id { return "视频通话中" }
         if let projectName, projectName != roomTitle { return projectName }
         return nil
     }
-    private var subtitleAccent: Bool { feed.active || awaitingSince != nil || desktopActive }
+    private var subtitleAccent: Bool { feed.active || awaitingSince != nil || (desktopActive && model.selected?.id == host.id) }
 
     private var items: [ChatTimelineEntry] {
         let videos = log.entries(for: hostID)
@@ -490,6 +490,7 @@ struct BotChatView: View {
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.secondary.opacity(0.22), lineWidth: 0.5))
                 .onSubmit(send)
                 .onChange(of: focused) { _, isFocused in
+                    if isFocused && desktopActive { model.showKeyboard = false }
                     if isFocused && showMenu {
                         withAnimation(.snappy(duration: 0.18)) { showMenu = false }
                     }

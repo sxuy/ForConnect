@@ -12,7 +12,6 @@ struct HostListView: View {
     @ObservedObject var log: CallLogStore
     @Binding var selection: String?
     var actions: ChatRoomActions
-    var startVoice: (SavedHost) -> Void
     var openSession: () -> Void
     var pairingCode: () -> Void
     var recentCalls: () -> Void
@@ -99,16 +98,8 @@ struct HostListView: View {
                             }
                         }
                         Divider()
-                        if let host = activeHost {
-                            Button("语音通话（\(chat.voiceConfig.mode.title)）", systemImage: "phone") {
-                                startVoice(host)
-                            }
-                            Button("远程桌面", systemImage: "video") {
-                                actions.video(host)
-                            }
-                            Button("主机设置与语音说明", systemImage: "slider.horizontal.3") {
-                                showHostProfile = true
-                            }
+                        Button("主机设置与语音说明", systemImage: "slider.horizontal.3") {
+                            showHostProfile = true
                         }
                         Divider()
                         Button("切换或添加主机…", systemImage: "desktopcomputer") {
@@ -133,10 +124,6 @@ struct HostListView: View {
                     log: log,
                     host: host,
                     actions: actions,
-                    voice: {
-                        showHostProfile = false
-                        startVoice(host)
-                    },
                     openTerminal: { openTerminalWindow(host.name, nil) },
                     openTopic: { pid in
                         showHostProfile = false
@@ -157,12 +144,6 @@ struct HostListView: View {
                 chat: chat,
                 selection: $selection,
                 actions: actions,
-                startVoice: { host in
-                    showHostSwitcher = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        startVoice(host)
-                    }
-                },
                 pairingCode: {
                     showHostSwitcher = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -519,7 +500,6 @@ struct HostSwitcherSheet: View {
     @ObservedObject var chat: ProjectChatClient
     @Binding var selection: String?
     var actions: ChatRoomActions
-    var startVoice: (SavedHost) -> Void
     var pairingCode: () -> Void
     var openHostProfile: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -562,19 +542,6 @@ struct HostSwitcherSheet: View {
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
-                            Button {
-                                dismiss()
-                                actions.video(host)
-                            } label: {
-                                Label("桌面", systemImage: "video.fill")
-                            }
-                            .tint(ChatTheme.accent)
-                            Button {
-                                startVoice(host)
-                            } label: {
-                                Label("电话", systemImage: "phone.fill")
-                            }
-                            .tint(ChatTheme.callGreen)
                         }
                     }
                 }
@@ -958,7 +925,7 @@ struct BotProfileView: View {
     @ObservedObject var log: CallLogStore
     let host: SavedHost
     let actions: ChatRoomActions
-    var voice: () -> Void
+    var voice: (() -> Void)? = nil
     var openTerminal: () -> Void = {}
     var openTopic: (String) -> Void
     var openRoomSession: ((UUID) -> Void)? = nil
@@ -998,11 +965,13 @@ struct BotProfileView: View {
                         .foregroundStyle(isCurrentHost && chat.ready ? ChatTheme.accent : .secondary)
 
                     HStack(spacing: 10) {
-                        action("呼叫", "phone.fill", disabled: !chat.ready || chat.projects.isEmpty) {
-                            voice()
-                        }
-                        action("视频", "video.fill", disabled: chat.callID != nil) {
-                            actions.video(host)
+                        if let voice {
+                            action("呼叫", "phone.fill", disabled: model.presentsDesktop || !chat.ready || chat.projects.isEmpty) {
+                                voice()
+                            }
+                            action("视频", "video.fill", disabled: model.presentsDesktop || chat.callID != nil) {
+                                actions.video(host)
+                            }
                         }
                         action("终端", "terminal.fill", disabled: !isCurrentHost || !chat.ready, perform: openTerminal)
                         action("同步", "arrow.triangle.2.circlepath", disabled: false) {
@@ -1236,13 +1205,12 @@ struct CallLogRow: View {
 
 struct CallLogView: View {
     @ObservedObject var log: CallLogStore
-    var redial: (CallLogEntry) -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
             List {
                 ForEach(log.entries) { entry in
-                    Button { dismiss(); redial(entry) } label: { CallLogRow(entry: entry) }.foregroundStyle(.primary)
+                    CallLogRow(entry: entry)
                 }
                 .onDelete { offsets in log.remove(Set(offsets.map { log.entries[$0].id })) }
             }

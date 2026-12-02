@@ -435,9 +435,9 @@ struct ChatAttachmentSheet: View {
                         Spacer()
                     }
                 }
-                .disabled(chat.callID != nil)
+                .disabled(chat.callID != nil || model.presentsDesktop)
             } footer: {
-                Text("远程桌面底部支持一键呼出简化聊天面板，方便边操控桌面边发送指令。")
+                Text("连接后可以一边操作远程桌面，一边在聊天室发送消息。")
             }
         }
     }
