@@ -153,6 +153,8 @@ public struct HostCapabilities: Codable {
     public var opensMissionControl: Bool?
     public var lockedUseV1: Bool?
     public var simulatorWindowV1: Bool?
+    public var manualSimulatorWindowV1: Bool?
+    public var simulatorHomeButtonV1: Bool?
     public var hostName: String
     public var virtualDisplay: Bool
     public var liveDisplayResize: Bool?
@@ -203,6 +205,7 @@ public struct KeyModifiers: OptionSet, Codable, Equatable {
 public enum SimulatorTouchPhase: UInt, Codable { case began, moved, ended }
 
 public enum InputEvent: Codable, Equatable {
+    case simulatorHome
     case simulatorTouch(SimulatorTouchPhase, NormalizedPoint, NormalizedPoint?)
     case move(NormalizedPoint)
     case button(index: Int, down: Bool, point: NormalizedPoint, clicks: Int)
@@ -221,7 +224,7 @@ public enum InputEvent: Codable, Equatable {
             guard dx.isFinite, dy.isFinite, abs(dx) <= 4096, abs(dy) <= 4096, (0...4).contains(phase), (0...3).contains(momentum ?? 0), point?.isValid != false else { throw ConnectionFault.invalidMessage }
         case .key(let hid, _, _, _): guard hid <= 231 else { throw ConnectionFault.invalidMessage }
         case .text(let text): guard text.utf8.count <= 32_768 else { throw ConnectionFault.oversizedMessage }
-        case .releaseAll: break
+        case .simulatorHome, .releaseAll: break
         }
     }
 }
@@ -286,13 +289,17 @@ public struct CaptureSurface: Codable, Equatable {
     public let simulator: Bool
     public let width: Int
     public let height: Int
-    public init(id: UUID, simulator: Bool, width: Int, height: Int) {
+    /// Device display within the full window frame, normalized from its top left.
+    public let deviceScreen: CGRect?
+    public init(id: UUID, simulator: Bool, width: Int, height: Int, deviceScreen: CGRect? = nil) {
+        self.deviceScreen = deviceScreen
         self.id = id; self.simulator = simulator; self.width = width; self.height = height
     }
 }
 
 public enum SessionMessage: Codable {
     case captureSurface(CaptureSurface), followIPhoneSimulator(Bool)
+    case selectSimulatorWindow(preferredModel: String?)
     case terminal(UUID, Data)
     case input(InputPacket), cursor(CursorState), clipboard(ClipboardChunk), requestClipboard
     case downloadSelection(UUID)

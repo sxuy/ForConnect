@@ -28,17 +28,19 @@ private struct TerminalWorkspace: ViewModifier {
     @GestureState private var pull: CGFloat = 0
 
     func body(content: Content) -> some View {
-        content
+        VStack(spacing: 0) {
+            content
+                .frame(maxHeight: .infinity)
+            if let last = chat.terminalWindows.last {
+                dock(last)
+                    .background(.regularMaterial, ignoresSafeAreaEdges: .bottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
             .environment(\.openTerminalWindow) { name, command in
                 if let window = chat.openTerminal(hostName: name, initialCommand: command) {
                     route = .terminal(window)
                     presented = true
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let last = chat.terminalWindows.last {
-                    dock(last)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .accessibilityHidden(presented)
@@ -50,7 +52,7 @@ private struct TerminalWorkspace: ViewModifier {
                         chat.closeTerminal(window)
                         presented = false
                     })
-                    .presentationDetents([.medium, .large])
+                    .presentationDetents([.large])
                     .presentationDragIndicator(.hidden)
                     .id(window.id)
                     .matchedGeometryEffect(id: window.id, in: cardAnimation)

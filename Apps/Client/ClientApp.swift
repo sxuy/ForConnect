@@ -40,7 +40,6 @@ struct ClientRoot: View {
     @State private var showNetworkDiagnostics = false
     @State private var showVideoSettings = false
     @State private var showTrackpad = false
-    @State private var showSimulatorControls = false
     @State private var showOperations = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var selection: String?
@@ -324,7 +323,7 @@ struct ClientRoot: View {
     // MARK: Video call (remote desktop)
 
     @ViewBuilder private var desktopCall: some View {
-        if UIDevice.current.userInterfaceIdiom == .pad {
+        if UIDevice.current.userInterfaceIdiom == .pad && !model.showingSimulator {
             NavigationStack { tabletSession }
                 .overlay(alignment: .bottomLeading) {
                     if showPadTrackpad, model.video != nil, !model.showKeyboard {
@@ -386,8 +385,7 @@ struct ClientRoot: View {
     }
     private var phoneSession: some View {
         let landscape = verticalSizeClass == .compact
-        let layout = landscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-        return layout {
+        return VStack(spacing: 0) {
             desktop
                 .overlay(alignment: .topLeading) { if !model.showingSimulator { sessionNetworkBadge.padding(6) } }
                 .overlay(alignment: landscape ? .trailing : .bottom) {
@@ -404,27 +402,17 @@ struct ClientRoot: View {
                         }
                     }
                 }
-            if !model.showingSimulator { phoneControls(landscape: landscape) }
+            if !model.showingSimulator { phoneControls }
         }
         .ignoresSafeArea(.container, edges: model.showingSimulator ? .all : [])
         .overlay(alignment: .topTrailing) {
-            if model.showingSimulator && showSimulatorControls {
-                Menu {
-                    Button("隐藏控制") { showSimulatorControls = false }
-                    Button("返回 Mac 桌面") { model.setFollowsSimulator(false) }
-                    Button("断开连接", role: .destructive) { model.disconnect() }
-                } label: {
-                    Image(systemName: "ellipsis.circle.fill")
-                        .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.55))
-                        .font(.title3).frame(width: 44, height: 44)
-                }.accessibilityLabel("模拟器控制").accessibilityHint("三指轻点画面可显示或隐藏控制")
+            if model.showingSimulator {
+                ViewThatFits(in: .horizontal) {
+                    SimulatorControls(model: model).fixedSize()
+                    SimulatorControls(model: model, showsTitles: false).fixedSize()
+                }
+                .padding(8)
             }
-        }
-        .task(id: model.showingSimulator) {
-            showSimulatorControls = model.showingSimulator
-            guard model.showingSimulator else { return }
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
-            showSimulatorControls = false
         }
         .onChange(of: model.showingSimulator) { _, active in
             if active { showOperations = false; showTrackpad = false; showVideoSettings = false; showDesktopChat = false }
@@ -448,9 +436,18 @@ struct ClientRoot: View {
         .allowsHitTesting(false)
     }
 
-    private func phoneControls(landscape: Bool) -> some View {
-        let layout = landscape ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-        let buttons = layout {
+    private var simulatorButton: some View {
+        controlButton("模拟器", icon: "iphone.gen3") {
+            showOperations = false
+            showPadTrackpad = false
+            showDesktopChat = false
+            model.showKeyboard = false
+            model.enterSimulator()
+        }.disabled(!model.connected)
+    }
+
+    private var phoneControls: some View {
+        let buttons = HStack(spacing: 0) {
             controlButton("聊天", icon: "bubble.left.and.bubble.right", active: showDesktopChat, badge: hasUnreadDesktopChat) {
                 showOperations = false
                 model.showKeyboard = false
@@ -468,6 +465,7 @@ struct ClientRoot: View {
                 showDesktopChat = false
                 model.showKeyboard.toggle()
             }
+            if !model.privateDesktop { simulatorButton }
             controlButton("操作", icon: "ellipsis.circle", active: showOperations) {
                 model.showKeyboard = false
                 showDesktopChat = false
@@ -479,11 +477,11 @@ struct ClientRoot: View {
                 model.disconnect()
             }
         }
-        return ViewThatFits(in: .vertical) {
+        return ViewThatFits(in: .horizontal) {
             buttons
-            ScrollView(.vertical) { buttons }
+            ScrollView(.horizontal) { buttons }
         }
-        .frame(width: landscape ? 60 : nil, height: landscape ? nil : 52)
+        .frame(height: 52)
         .background(Color(red: 0.08, green: 0.10, blue: 0.14))
     }
 
@@ -535,10 +533,6 @@ struct ClientRoot: View {
                     }.pickerStyle(.segmented)
                 }
                 Section {
-                    if model.supportsSimulator && !model.privateDesktop {
-                        Toggle("自动全屏显示 iPhone 模拟器", isOn: Binding(get: { model.followsSimulator }, set: model.setFollowsSimulator))
-                        Text("全屏时三指轻点可显示控制菜单。").font(.footnote).foregroundStyle(.secondary)
-                    }
                     Button {
                         showOperations = false
                         showVideoSettings = true
@@ -557,6 +551,12 @@ struct ClientRoot: View {
 
     private var tabletSession: some View {
         desktop
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !model.privateDesktop {
+                    simulatorButton.frame(height: 52)
+                        .background(Color(red: 0.08, green: 0.10, blue: 0.14))
+                }
+            }
             .navigationTitle(model.selected?.name ?? "Mac")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -594,7 +594,7 @@ struct ClientRoot: View {
     private var desktop: some View {
         ZStack {
             Color.black
-            RemoteDesktopView(model: model, onSimulatorControls: { showSimulatorControls.toggle() }).allowsHitTesting(model.connected)
+            RemoteDesktopView(model: model).allowsHitTesting(model.connected)
             if !model.connected {
                 if model.connectionState.phase == .needsAttention {
                     VStack {

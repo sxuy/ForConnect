@@ -63,12 +63,20 @@ final class InputInjector {
         self.surfaceID = id; self.simulator = simulator; self.digitizer = digitizer
     }
     private func handleSimulator(_ event: InputEvent, window: SimulatorWindow) {
-        guard case let .simulatorTouch(phase, first, second) = event else { return }
+        if event == .simulatorHome {
+            releaseSimulatorTouch()
+            if window.stillPresented { digitizer?.pressHome() }
+            return
+        }
+        guard case let .simulatorTouch(phase, windowFirst, windowSecond) = event else { return }
         if phase == .began {
             releaseSimulatorTouch()
             guard window.stillPresented else { return }
         }
         else if simulatorPress == nil { return }
+        guard let first = window.screenPoint(fromWindow: windowFirst, clamp: phase != .began) else { return }
+        let second = windowSecond.flatMap { window.screenPoint(fromWindow: $0, clamp: phase != .began) }
+        guard windowSecond == nil || second != nil else { return }
         digitizer?.sendPhase(phase.rawValue, point: window.digitizerPoint(first),
                              otherPoint: second.map(window.digitizerPoint) ?? .zero, hasOther: second != nil)
         simulatorPress = phase == .ended ? nil : (first, second)
@@ -143,7 +151,7 @@ final class InputInjector {
                 units.withUnsafeBufferPointer { event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress!) }
                 event?.flags = []; post(event)
             }
-        case .simulatorTouch, .releaseAll: break
+        case .simulatorTouch, .simulatorHome, .releaseAll: break
         }
     }
     func enqueue(_ packet: InputPacket) {

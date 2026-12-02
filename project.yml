@@ -130,7 +130,9 @@ targets:
     sources:
     - path: Config/PrivacyInfo.xcprivacy
       buildPhase: resources
-    - Apps/Host
+    - path: Apps/Host
+      excludes:
+      - MacClient.swift
     - Apps/Shared
     - Native/DisplayBridge
     - Native/LockedUse

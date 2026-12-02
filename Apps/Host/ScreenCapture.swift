@@ -30,9 +30,8 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         stateLock.withLock { .init(captureFrames: submittedFrames, sentFrames: sentFrames, captureIdle: lastStatus == String(SCFrameStatus.idle.rawValue)) }
     }
     var diagnostics: [String: String] {
-        stateLock.withLock { ["captureSource": simulatorCrop == nil ? "display" : "iPhoneSimulator", "captureSamples": String(sampleCount), "captureFrames": String(submittedFrames), "captureCompleteFrames": String(completeFrames), "captureIdleFrames": String(idleFrames), "captureStatus": lastStatus, "captureWidth": String(Int(appliedSize.width)), "captureHeight": String(Int(appliedSize.height)), "captureFPS": String(appliedFPS)] }
+        stateLock.withLock { ["captureSource": refreshSource?.filter.style == .window ? "simulatorWindow" : "display", "captureSamples": String(sampleCount), "captureFrames": String(submittedFrames), "captureCompleteFrames": String(completeFrames), "captureIdleFrames": String(idleFrames), "captureStatus": lastStatus, "captureWidth": String(Int(appliedSize.width)), "captureHeight": String(Int(appliedSize.height)), "captureFPS": String(appliedFPS)] }
     }
-    private var simulatorCrop: SimulatorFrameCrop?
     private var captureSize = CGSize.zero
     func start(displayID: CGDirectDisplayID, quality: Quality, frameRate: VideoFrameRate? = nil, captureAudio: Bool = false, excludingWindows: [UInt32] = [], simulator: SimulatorWindow? = nil) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -40,10 +39,9 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let simulator {
             guard excludingWindows.isEmpty,
                   let window = content.windows.first(where: { $0.windowID == simulator.id && $0.owningApplication?.processID == simulator.pid }),
-                  window.frame.size == simulator.frame.size, let crop = SimulatorFrameCrop(simulator) else {
+                  window.frame.size == simulator.frame.size else {
                 throw ConnectionFault.unavailable("模拟器窗口已变化，正在重新选择画面。")
             }
-            simulatorCrop = crop
             filter = SCContentFilter(desktopIndependentWindow: window)
         } else {
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
@@ -53,12 +51,13 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard excluded.count == excludingWindows.count else { throw ConnectionFault.unavailable("屏幕保护窗口尚未就绪，已取消桌面采集。") }
             filter = SCContentFilter(display: display, excludingWindows: excluded)
         }
-        let points = simulator?.frame.size ?? filter.contentRect.size
+        let points = filter.contentRect.size
         captureSize = CGSize(width: points.width * CGFloat(filter.pointPixelScale), height: points.height * CGFloat(filter.pointPixelScale))
         if captureSize.width < 2 || captureSize.height < 2 {
+            guard simulator == nil else { throw ConnectionFault.unavailable("无法获取模拟器窗口的像素尺寸。") }
             captureSize = CGSize(width: CGDisplayPixelsWide(displayID), height: CGDisplayPixelsHigh(displayID))
         }
-        let config = makeConfiguration(quality, frameRate: frameRate, captureAudio: captureAudio)
+        let config = makeConfiguration(quality, frameRate: frameRate, captureAudio: captureAudio, window: simulator != nil)
         let next = SCStream(filter: filter, configuration: config, delegate: self)
         try next.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
         if captureAudio { try next.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
@@ -68,14 +67,15 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         catch { stateLock.withLock { active = false }; stream = nil; throw error }
         if !stateLock.withLock({ active }) { try? await next.stopCapture() }
     }
-    private func makeConfiguration(_ quality: Quality, frameRate: VideoFrameRate?, captureAudio: Bool) -> SCStreamConfiguration {
+    private func makeConfiguration(_ quality: Quality, frameRate: VideoFrameRate?, captureAudio: Bool, window: Bool) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         applyQuality(quality, frameRate: frameRate, to: config)
         config.scalesToFit = true
-        if simulatorCrop != nil {
+        if window {
+            config.captureResolution = .best
             config.ignoreShadowsSingleWindow = true
             config.ignoreGlobalClipSingleWindow = true
-            config.preservesAspectRatio = false
+            config.preservesAspectRatio = true
         }
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.queueDepth = 3; config.showsCursor = false
@@ -110,7 +110,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             SCScreenshotManager.captureSampleBuffer(contentFilter: source.filter, configuration: source.config) { [weak self] sample, _ in
                 guard let self, let sample, sample.isValid, let buffer = sample.imageBuffer else { return }
                 self.videoQueue.async {
-                    guard self.canRefresh(source.config, after: previous), let buffer = self.videoBuffer(buffer) else { return }
+                    guard self.canRefresh(source.config, after: previous) else { return }
                     let timestamp = Int64(ProcessInfo.processInfo.systemUptime * 1e9)
                     self.contentGeneration &+= 1; self.contentTimeNS = timestamp
                     self.onVideo?(buffer, timestamp, .init(generation: self.contentGeneration, contentTimeNS: timestamp, changedFraction: nil))
@@ -118,10 +118,6 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
             }
         }
-    }
-    private func videoBuffer(_ buffer: CVPixelBuffer) -> CVPixelBuffer? {
-        if let simulatorCrop { return simulatorCrop.crop(buffer) }
-        return buffer
     }
     private func canRefresh(_ config: SCStreamConfiguration, after count: Int) -> Bool {
         stateLock.withLock { active && refreshSource?.config === config && submittedFrames == count }
@@ -166,8 +162,7 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if contentTimeNS == 0 || fraction == nil || (fraction ?? 0) > 0 {
             contentGeneration &+= 1; contentTimeNS = timestamp
         }
-        guard let output = videoBuffer(pixelBuffer) else { return }
-        onVideo?(output, timestamp, .init(generation: contentGeneration, contentTimeNS: contentTimeNS, changedFraction: fraction))
+        onVideo?(pixelBuffer, timestamp, .init(generation: contentGeneration, contentTimeNS: contentTimeNS, changedFraction: fraction))
         stateLock.withLock {
             submittedFrames += 1
             if status == .complete { completeFrames += 1 }

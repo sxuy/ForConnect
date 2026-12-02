@@ -17,6 +17,7 @@
 
 static const char *const FCDigitizerService = "com.apple.coredevice.feature.remote.hid.digitizer";
 typedef void *(*FCMakeTouch)(CGPoint *, CGPoint *, uint32_t, NSUInteger, CGSize, uint32_t);
+typedef void *(*FCMakeButton)(int32_t source, int32_t state, int32_t target);
 typedef xpc_endpoint_t (*FCEndpointFromPort)(mach_port_t, uint64_t, uint64_t) NS_RETURNS_RETAINED;
 typedef void (*FCEnableSimulatorConnection)(xpc_connection_t);
 
@@ -28,6 +29,7 @@ typedef void (*FCEnableSimulatorConnection)(xpc_connection_t);
     xpc_connection_t _connection;
     id _legacyClient;
     FCMakeTouch _makeTouch;
+    FCMakeButton _makeButton;
     dispatch_queue_t _queue;
 }
 
@@ -56,9 +58,10 @@ typedef void (*FCEnableSimulatorConnection)(xpc_connection_t);
             void *handle = dlopen(kit.executablePath.fileSystemRepresentation, RTLD_LAZY | RTLD_NOLOAD);
             if (!handle) return nil;
             _makeTouch = (FCMakeTouch)dlsym(handle, "IndigoHIDMessageForMouseNSEvent");
+            _makeButton = (FCMakeButton)dlsym(handle, "IndigoHIDMessageForButton");
             dlclose(handle);
             Class client = NSClassFromString(@"SimulatorKit.SimDeviceLegacyHIDClient");
-            if (!_makeTouch || ![client instancesRespondToSelector:@selector(initWithDevice:error:)] ||
+            if (!_makeTouch || !_makeButton || ![client instancesRespondToSelector:@selector(initWithDevice:error:)] ||
                 ![client instancesRespondToSelector:@selector(sendWithMessage:freeWhenDone:completionQueue:completion:)]) return nil;
             _legacyClient = [[client alloc] initWithDevice:device error:nil];
             if (!_legacyClient) return nil;
@@ -129,12 +132,32 @@ typedef void (*FCEnableSimulatorConnection)(xpc_connection_t);
     } else {
         NSEventType types[] = {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp};
         void *message = _makeTouch(&point, hasOther ? &other : NULL, 0x32, types[phase], CGSizeMake(1, 1), 0);
-        if (!message) return;
-        __weak FCSimulatorDigitizer *owner = self;
-        @try { [_legacyClient sendWithMessage:message freeWhenDone:YES completionQueue:_queue completion:^(NSError *error) {
-            if (error) owner.interrupted = YES;
-        }]; }
-        @catch (NSException *exception) { self.interrupted = YES; }
+        [self sendLegacyMessage:message];
+    }
+}
+
+- (void)sendLegacyMessage:(void *)message {
+    if (!message) { self.interrupted = YES; return; }
+    __weak FCSimulatorDigitizer *owner = self;
+    @try { [_legacyClient sendWithMessage:message freeWhenDone:YES completionQueue:_queue completion:^(NSError *error) {
+        if (error) owner.interrupted = YES;
+    }]; }
+    @catch (NSException *exception) { self.interrupted = YES; }
+}
+
+- (void)pressHome {
+    // Both transports use state 1 for press and 2 for release.
+    for (int32_t state = 1; state <= 2; state++) {
+        if (_connection) {
+            xpc_object_t payload = xpc_dictionary_create_empty();
+            xpc_dictionary_set_uint64(payload, "usagePage", 0x0c); // HID Consumer
+            xpc_dictionary_set_uint64(payload, "usageCode", 0x40); // Menu / Home
+            xpc_dictionary_set_uint64(payload, "state", state);
+            xpc_connection_send_message(_connection, [self envelope:"IndigoButtonEvent" payload:payload barrier:NO]);
+        } else {
+            // Legacy SimulatorKit routes Home (source 0) to the hardware buttons.
+            [self sendLegacyMessage:_makeButton(0, state, 0x33)];
+        }
     }
 }
 - (void)dealloc {

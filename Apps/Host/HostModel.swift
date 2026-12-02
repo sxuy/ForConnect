@@ -48,9 +48,7 @@ import ForConnectCore
     private var rtc: RTCSession?
     private let simulatorDiscovery = SimulatorWindowDiscovery()
     private var simulatorMonitor: Task<Void, Never>?
-    private var followsSimulator = false
     private var negotiatesSimulator = false
-    private var nextSimulatorAttempt = Date.distantPast
     private var simulatorWindow: SimulatorWindow?
     private var captureSurface: CaptureSurface?
     private var capture: ScreenCapture?
@@ -327,6 +325,8 @@ import ForConnectCore
         capabilities.updatePending = HostUpdateReadiness.updateRequest != nil
         capabilities.liveDisplayResize = display.available
         capabilities.simulatorWindowV1 = true
+        capabilities.manualSimulatorWindowV1 = true
+        capabilities.simulatorHomeButtonV1 = true
         capabilities.lockedUseV1 = true
         capabilities.codecs = (DesktopHEVC.encodingSupported ? ["H265"] : []) + ["H264", "VP9", "AV1"]
         capabilities.clipboardStreaming = true
@@ -443,7 +443,6 @@ import ForConnectCore
             }
             let id = UUID(); currentSession = id; activePeer = peer.wire.id; activeDevice = peer.device?.name
             negotiatesSimulator = request.followIPhoneSimulator != nil && !lockedUse.protected
-            followsSimulator = negotiatesSimulator && request.followIPhoneSimulator == true
             startedSessions += 1
             sessionLease = DesktopSessionLease(sessionID: id, deviceID: peer.wire.device.id, now: ProcessInfo.processInfo.systemUptime)
             supportsInteractiveV2 = request.interactiveChannelsV2 == true
@@ -500,48 +499,60 @@ import ForConnectCore
             // needs the WindowServer publication delay.
             if changingDisplay { try await Task.sleep(for: .milliseconds(500)) }
             guard currentSession == id else { return }
-            if followsSimulator && !privacyActive {
-                let initial = await simulatorDiscovery.find(keeping: nil)
-                guard currentSession == id else { return }
-                if followsSimulator && !privacyActive && !lockedUse.protected { simulatorWindow = initial }
-            }
+            try await beginCapture(session: session)
             guard currentSession == id else { return }
-            do { try await beginCapture(session: session) }
-            catch where simulatorWindow != nil && currentSession == id {
-                nextSimulatorAttempt = Date().addingTimeInterval(10)
-                simulatorWindow = nil
-                try await beginCapture(session: session)
-            }
-            guard currentSession == id else { return }
-            if negotiatesSimulator { monitorSimulator(sessionID: id) }
             peer.wire.send(.quality(quality, frameRate: frameRate))
         } catch { peer.wire.send(.error(error.localizedDescription)); self.error = error.localizedDescription; endSession() }
     }
-    /// A no-op for a generation already running in this logical session.
-    private func monitorSimulator(sessionID: UUID) {
+    private func returnToDesktop() {
         simulatorMonitor?.cancel()
+        simulatorMonitor = nil
+        if simulatorWindow != nil { switchCapture(to: nil) }
+    }
+
+    private func switchCapture(to window: SimulatorWindow?) {
+        simulatorWindow = window
+        displayRevision = UUID()
+        recoveryAttempt = 0
+        injector?.updateSurface(id: UUID(), simulator: nil)
+        recoverCapture(displayChanged: true)
+    }
+
+    private func selectSimulatorWindow(preferredModel: String?) {
+        guard negotiatesSimulator, let sessionID = currentSession, !lockedUse.protected, !privacyActive else {
+            rtc?.send(.status("当前桌面会话无法切换到模拟器。"))
+            return
+        }
+        guard simulatorMonitor == nil else { return }
+        guard !starting, recoveryTask == nil else {
+            rtc?.send(.status("桌面画面正在恢复，请稍后再点「模拟器」。"))
+            return
+        }
         simulatorMonitor = Task { [weak self] in
             var missing = 0
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
                 guard let self, self.currentSession == sessionID else { return }
-                guard self.recoveryTask == nil, !self.starting, Date() >= self.nextSimulatorAttempt else { continue }
-                let allowed = self.followsSimulator && !self.lockedUse.protected && !self.privacyActive
-                let next = allowed ? await self.simulatorDiscovery.find(keeping: self.simulatorWindow?.id) : nil
-                guard self.currentSession == sessionID, !Task.isCancelled, self.recoveryTask == nil,
-                      allowed == (self.followsSimulator && !self.lockedUse.protected && !self.privacyActive) else { continue }
-                missing = allowed && next == nil && self.simulatorWindow != nil ? missing + 1 : 0
-                if missing == 1 { continue }
-                let interrupted = self.injector?.simulatorInputInterrupted == true
-                if !interrupted, let old = self.simulatorWindow, let next,
-                   old.id == next.id, old.pid == next.pid, old.orientation == next.orientation, old.deviceID == next.deviceID, old.frame.size == next.frame.size,
-                   old.screen.offsetBy(dx: -old.frame.minX, dy: -old.frame.minY) == next.screen.offsetBy(dx: -next.frame.minX, dy: -next.frame.minY) { continue }
-                guard self.simulatorWindow != next || interrupted else { continue }
-                self.simulatorWindow = next
-                self.displayRevision = UUID()
-                self.recoveryAttempt = 0
-                self.injector?.updateSurface(id: UUID(), simulator: nil)
-                self.recoverCapture(displayChanged: true)
+                if self.lockedUse.protected || self.privacyActive { self.returnToDesktop(); return }
+                if self.recoveryTask == nil && !self.starting {
+                    let selected = self.simulatorWindow
+                    let next = await self.simulatorDiscovery.find(preferredModel: preferredModel, selected: selected)
+                    guard !Task.isCancelled, self.currentSession == sessionID else { return }
+                    if self.lockedUse.protected || self.privacyActive { self.returnToDesktop(); return }
+                    if let next {
+                        missing = 0
+                        if selected?.hasSameCaptureGeometry(as: next) != true || self.injector?.simulatorInputInterrupted == true {
+                            self.switchCapture(to: next)
+                        }
+                    } else {
+                        missing += 1
+                        if selected == nil || missing >= 2 {
+                            self.returnToDesktop()
+                            if selected == nil { self.rtc?.send(.status("Mac 上没有可用的模拟器窗口。请先在 Xcode 中打开设备窗口，再点「模拟器」。")) }
+                            return
+                        }
+                    }
+                }
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
             }
         }
     }
@@ -575,9 +586,10 @@ import ForConnectCore
             self.hasCapturedFrame = true; self.captureFailure = nil; self.recoveryAttempt = 0
             self.capturedDisplayMode = target == nil ? mode : nil; self.resizeRollbackMode = nil
             if self.negotiatesSimulator {
-                let size = target?.screen.size ?? CGDisplayBounds(displayID).size
+                let size = target?.frame.size ?? CGDisplayBounds(displayID).size
                 let surface = CaptureSurface(id: surfaceID, simulator: target != nil,
-                                             width: Int(size.width.rounded()), height: Int(size.height.rounded()))
+                                             width: Int(size.width.rounded()), height: Int(size.height.rounded()),
+                                             deviceScreen: target?.deviceScreen)
                 self.captureSurface = surface
                 session.send(.captureSurface(surface))
             }
@@ -586,7 +598,9 @@ import ForConnectCore
         var activity: IOPMAssertionID = 0
         IOPMAssertionDeclareUserActivity("ForConnect remote session" as CFString, kIOPMUserActiveLocal, &activity)
         defer { if activity != 0 { IOPMAssertionRelease(activity) } }
-        try await capture.start(displayID: displayID, quality: quality, frameRate: frameRate, captureAudio: false, excludingWindows: lockedUse.excludedWindows, simulator: target)
+        // Keep native window pixels up to the sharp profile's size limit. The encoder still uses the session's network budget.
+        try await capture.start(displayID: displayID, quality: target == nil ? quality : .sharp, frameRate: frameRate,
+                                captureAudio: false, excludingWindows: lockedUse.excludedWindows, simulator: target)
         if currentSession != id || self.capture !== capture || Task.isCancelled { await capture.stop() }
     }
     private func recoverCapture(displayChanged: Bool = false) {
@@ -609,9 +623,8 @@ import ForConnectCore
                 guard currentSession == id, !Task.isCancelled else { return }
                 recoveryTask = nil; self.error = error.localizedDescription
                 if simulatorWindow != nil {
-                    nextSimulatorAttempt = Date().addingTimeInterval(10)
-                    simulatorWindow = nil; displayRevision = UUID()
-                    recoverCapture(displayChanged: true)
+                    rtc?.send(.status("无法采集模拟器画面，正在返回 Mac 桌面。"))
+                    returnToDesktop()
                     return
                 }
                 if revision == displayRevision, let previous = resizeRollbackMode, !lockedUse.protected, !privacyActive {
@@ -627,8 +640,7 @@ import ForConnectCore
     }
     private func endSession() {
         simulatorMonitor?.cancel(); simulatorMonitor = nil
-        nextSimulatorAttempt = .distantPast
-        simulatorWindow = nil; captureSurface = nil; followsSimulator = false; negotiatesSimulator = false
+        simulatorWindow = nil; captureSurface = nil; negotiatesSimulator = false
         remoteTerminal.close()
         if lockedUse.protected { lockedUse.end() }
         network.pauseRates()
@@ -661,7 +673,11 @@ import ForConnectCore
         do {
             switch message {
             case .followIPhoneSimulator(let follow):
-                if negotiatesSimulator { followsSimulator = follow }
+                if follow {
+                    selectSimulatorWindow(preferredModel: activePeer.flatMap { peers[$0]?.device?.hardwareModel })
+                } else { returnToDesktop() }
+            case .selectSimulatorWindow(let model):
+                selectSimulatorWindow(preferredModel: model)
             case .terminal(let id, let record):
                 remoteTerminal.receiveHost(id, record: record, allowed: currentSession != nil && !lockedUse.protected) { [weak self] id, value in self?.rtc?.send(.terminal(id, value)) }
             case .input(let packet):

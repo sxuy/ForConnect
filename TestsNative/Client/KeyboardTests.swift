@@ -152,9 +152,9 @@ import ForConnectCore
         model.sceneChanged(.active)
         XCTAssertFalse(model.presentsDesktop)
     }
-    func testCompactLandscapeReservesSideRailWithAccessibilityText() async throws {
+    func testCompactLandscapeReservesBottomBarWithAccessibilityText() async throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone navigation is validated on the iPhone simulator.")
-        try await assertPhoneSessionUsesNavigationStack(size: CGSize(width: 667, height: 320), largeText: true)
+        try await assertSessionLayout(size: CGSize(width: 667, height: 320), largeText: true)
     }
     func testTabletKeepsDesktopAndKeyboardCompositionAvailable() async throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "Tablet layout is validated on the iPad simulator.")
@@ -200,9 +200,9 @@ import ForConnectCore
         controller.update()
         XCTAssertEqual(input.reloads, initial + 1)
     }
-    func testLandscapeReservesSideRail() async throws {
+    func testLandscapeReservesBottomBar() async throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone navigation is validated on the iPhone simulator.")
-        try await assertPhoneSessionUsesNavigationStack(size: CGSize(width: 844, height: 390), largeText: false)
+        try await assertSessionLayout(size: CGSize(width: 844, height: 390), largeText: false)
     }
     func testFittedFramesFillCanvasAfterRotation() async throws {
         let factory = RTCPeerConnectionFactory()
@@ -233,6 +233,31 @@ import ForConnectCore
             XCTAssertEqual(surface.frame.height, viewport.height, accuracy: 1)
         }
     }
+    func testNativeWindowShowsOnlyDeviceScreenAndFitsAfterRotation() throws {
+        let factory = RTCPeerConnectionFactory()
+        let track = factory.videoTrack(with: factory.videoSource(), trackId: "simulator-window")
+        let canvas = DesktopCanvas()
+        let region = CGRect(x: 0.1, y: 0.125, width: 0.8, height: 0.75)
+        canvas.setCaptureSurface(.init(id: UUID(), simulator: true, width: 500, height: 800, deviceScreen: region))
+        canvas.setTrack(track)
+        defer { canvas.setTrack(nil) }
+        let surface = try XCTUnwrap(canvas.surface)
+        surface.sizeChanged?(CGSize(width: 1000, height: 1600))
+        for size in [CGSize(width: 400, height: 600), CGSize(width: 800, height: 300)] {
+            canvas.frame = CGRect(origin: .zero, size: size)
+            canvas.layoutIfNeeded()
+            let clip = try XCTUnwrap(surface.superview)
+            let device = surface.convert(CGRect(x: region.minX * surface.bounds.width, y: region.minY * surface.bounds.height,
+                                                width: region.width * surface.bounds.width, height: region.height * surface.bounds.height), to: clip)
+            XCTAssertEqual(device, clip.bounds)
+            XCTAssertTrue(clip.clipsToBounds)
+            XCTAssertEqual(clip.frame.midX, canvas.bounds.midX)
+            XCTAssertEqual(clip.frame.midY, canvas.bounds.midY)
+            XCTAssertEqual(clip.bounds.width / clip.bounds.height, 2.0 / 3, accuracy: 0.001)
+            XCTAssertEqual(clip.bounds.height, size.height)
+        }
+    }
+
     func testDeviceFitUsesCanvasOrientationAndHostLogicalLimits() throws {
         for viewport in [CGSize(width: 730, height: 390), CGSize(width: 390, height: 742),
                          CGSize(width: 1366, height: 960), CGSize(width: 1024, height: 1300)] {
@@ -248,15 +273,15 @@ import ForConnectCore
     }
     func testPortraitReservesBottomBar() async throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone navigation is validated on the iPhone simulator.")
-        try await assertPhoneSessionUsesNavigationStack(size: CGSize(width: 390, height: 844), largeText: false)
+        try await assertSessionLayout(size: CGSize(width: 390, height: 844), largeText: false)
     }
-    func testSimulatorUsesFullPhoneInBothOrientations() async throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
-        for size in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390)] {
-            try await assertPhoneSessionUsesNavigationStack(size: size, largeText: false, simulator: true)
+    func testSimulatorUsesFullClientInBothOrientations() async throws {
+        let portrait = UIDevice.current.userInterfaceIdiom == .pad ? CGSize(width: 1024, height: 1366) : CGSize(width: 390, height: 844)
+        for size in [portrait, CGSize(width: portrait.height, height: portrait.width)] {
+            try await assertSessionLayout(size: size, largeText: size == portrait, simulator: true)
         }
     }
-    private func assertPhoneSessionUsesNavigationStack(size: CGSize, largeText: Bool, simulator: Bool = false) async throws {
+    private func assertSessionLayout(size: CGSize, largeText: Bool, simulator: Bool = false) async throws {
         let model = ClientModel(), factory = RTCPeerConnectionFactory()
         model.video = factory.videoTrack(with: factory.videoSource(), trackId: "phone-stack")
         model.connected = true
@@ -276,6 +301,11 @@ import ForConnectCore
         parent.addChild(controller)
         controller.traitOverrides.verticalSizeClass = size.width > size.height ? .compact : .regular
         controller.safeAreaRegions = []
+        if simulator {
+            controller.additionalSafeAreaInsets = size.width > size.height
+                ? UIEdgeInsets(top: 0, left: 32, bottom: 18, right: 32)
+                : UIEdgeInsets(top: 40, left: 0, bottom: 22, right: 0)
+        }
         controller.view.frame = CGRect(origin: .zero, size: size)
         parent.view.addSubview(controller.view)
         controller.didMove(toParent: parent)
@@ -283,8 +313,8 @@ import ForConnectCore
         try await Task.sleep(for: .milliseconds(500))
         func controllers(_ vc: UIViewController) -> [UIViewController] { [vc] + vc.children.flatMap(controllers) }
         func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
-        XCTAssertTrue(controllers(controller).contains { $0 is UINavigationController }, "iPhone session must be pushed on a NavigationStack")
-        XCTAssertFalse(controllers(controller).contains { $0 is UISplitViewController }, "iPhone must not use a split view")
+        XCTAssertTrue(controllers(controller).contains { $0 is UINavigationController }, "Desktop session must use a NavigationStack")
+        XCTAssertFalse(controllers(controller).contains { $0 is UISplitViewController }, "The full-screen canvas must not use a split view")
         let canvas = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? DesktopCanvas }.first)
         let bounds = canvas.convert(canvas.bounds, to: controller.view)
         let safe = controller.view.safeAreaLayoutGuide.layoutFrame
@@ -293,9 +323,25 @@ import ForConnectCore
             XCTAssertEqual(bounds.origin.y, 0, accuracy: 1)
             XCTAssertEqual(bounds.width, size.width, accuracy: 1)
             XCTAssertEqual(bounds.height, size.height, accuracy: 1)
-        } else if size.width > size.height {
-            XCTAssertEqual(bounds.maxX, safe.maxX - 60, accuracy: 1)
-            XCTAssertGreaterThanOrEqual(bounds.height, safe.height - 1)
+            func control(_ label: String) throws -> UIButton {
+                try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == label })
+            }
+            for label in ["回到模拟器主屏幕", "退出沉浸式模拟器"] {
+                _ = try control(label)
+            }
+            // Cover the old four-second auto-hide, without needing a decoded frame or a gesture.
+            try await Task.sleep(for: .milliseconds(4200))
+            for label in ["回到模拟器主屏幕", "退出沉浸式模拟器"] {
+                let button = try control(label)
+                let rect = button.convert(button.bounds, to: controller.view)
+                XCTAssertGreaterThanOrEqual(rect.height, 44)
+                XCTAssertGreaterThanOrEqual(rect.width, 44)
+                XCTAssertTrue(safe.contains(rect))
+                let hit = controller.view.hitTest(CGPoint(x: rect.midX, y: rect.midY), with: nil)
+                XCTAssertTrue(hit === button || hit?.isDescendant(of: button) == true)
+            }
+            try control("退出沉浸式模拟器").sendActions(for: .primaryActionTriggered)
+            XCTAssertFalse(model.showingSimulator)
         } else {
             XCTAssertEqual(bounds.maxY, safe.maxY - 52, accuracy: 1)
             XCTAssertGreaterThanOrEqual(bounds.width, safe.width - 1)

@@ -6,9 +6,40 @@ import ForConnectCore
 
 struct RemoteDesktopView: UIViewControllerRepresentable {
     @ObservedObject var model: ClientModel
-    var onSimulatorControls: (() -> Void)? = nil
     func makeUIViewController(context: Context) -> RemoteDesktopController { RemoteDesktopController(model: model) }
-    func updateUIViewController(_ controller: RemoteDesktopController, context: Context) { controller.canvas.onSimulatorControls = onSimulatorControls; controller.update() }
+    func updateUIViewController(_ controller: RemoteDesktopController, context: Context) { controller.update() }
+}
+
+struct SimulatorControls: UIViewRepresentable {
+    let model: ClientModel
+    var showsTitles = true
+
+    func makeUIView(context: Context) -> UIStackView {
+        func button(_ title: String, symbol: String, label: String, action: @escaping () -> Void) -> UIButton {
+            var configuration = UIButton.Configuration.plain()
+            configuration.title = showsTitles ? title : nil
+            configuration.image = UIImage(systemName: symbol)
+            configuration.imagePadding = 5
+            configuration.baseForegroundColor = .white
+            let button = UIButton(configuration: configuration, primaryAction: UIAction { _ in action() })
+            button.accessibilityLabel = label
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            return button
+        }
+        let home = button("主屏幕", symbol: "house", label: "回到模拟器主屏幕") { model.sendInput(.simulatorHome) }
+        let exit = button("退出", symbol: "rectangle.portrait.and.arrow.right", label: "退出沉浸式模拟器") { model.returnToDesktop() }
+        let bar = UIStackView(arrangedSubviews: [home, exit])
+        bar.backgroundColor = UIColor(white: 0.10, alpha: 0.91)
+        bar.layer.cornerRadius = 18
+        bar.layer.cornerCurve = .continuous
+        return bar
+    }
+
+    func updateUIView(_ view: UIStackView, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIStackView, context: Context) -> CGSize? {
+        uiView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+    }
 }
 
 @MainActor final class RemoteDesktopController: UIViewController {
@@ -64,7 +95,7 @@ struct RemoteDesktopView: UIViewControllerRepresentable {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         keyboardFocusAllowed = true
-        if UIDevice.current.userInterfaceIdiom == .pad { view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) }
+        if UIDevice.current.userInterfaceIdiom == .pad && !model.showingSimulator { view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) }
         updateKeyboard()
     }
     override func viewWillDisappear(_ animated: Bool) {
@@ -218,6 +249,7 @@ class RemoteTextInput: UITextView {
 
 final class DesktopCanvas: UIView, UIPointerInteractionDelegate, UIGestureRecognizerDelegate {
     private(set) var surface: DesktopVideoSurface?
+    private let videoClip = UIView()
     private let fingerPad = VirtualTrackpadSurface()
     private var directGestures: [UIGestureRecognizer] = []
     private let cursorView = UIImageView(image: UIImage(systemName: "cursorarrow"))
@@ -232,14 +264,6 @@ final class DesktopCanvas: UIView, UIPointerInteractionDelegate, UIGestureRecogn
     private var zoom: CGFloat = 1
     private var zoomOffset = CGPoint.zero
 
-    private lazy var simulatorMenuTap: UITapGestureRecognizer = {
-        let tap = UITapGestureRecognizer(target: self, action: #selector(toggleSimulatorControls))
-        tap.numberOfTouchesRequired = 3; tap.delaysTouchesBegan = false; tap.delaysTouchesEnded = false
-        tap.isEnabled = false
-        return tap
-    }()
-    var onSimulatorControls: (() -> Void)?
-    @objc private func toggleSimulatorControls() { onSimulatorControls?() }
     private var simulatorFingers: [UITouch] = []
     private var ignoringRemainingFinger = false
     private var directTouch: UITouch?
@@ -252,6 +276,8 @@ final class DesktopCanvas: UIView, UIPointerInteractionDelegate, UIGestureRecogn
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true; backgroundColor = .black; isMultipleTouchEnabled = true
+        videoClip.clipsToBounds = true; videoClip.isUserInteractionEnabled = false
+        addSubview(videoClip)
         addSubview(fingerPad); fingerPad.isHidden = true
         fingerPad.currentPoint = { [weak self] in self?.point ?? .init(x: 0.5, y: 0.5) }
         fingerPad.onInput = { [weak self] event in
@@ -270,17 +296,29 @@ final class DesktopCanvas: UIView, UIPointerInteractionDelegate, UIGestureRecogn
         let two = UIPanGestureRecognizer(target: self, action: #selector(fingerScroll(_:))); two.minimumNumberOfTouches = 2; two.maximumNumberOfTouches = 2; two.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]; two.delaysTouchesBegan = false; two.cancelsTouchesInView = false; addGestureRecognizer(two)
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:))); pinch.delegate = self; addGestureRecognizer(pinch)
         directGestures = [right, two, pinch]
-        addGestureRecognizer(simulatorMenuTap)
         accessibilityLabel = "远程 Mac 桌面"
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    private var visibleRegion: CGRect {
+        captureSurface?.deviceScreen ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
     private var videoRect: CGRect {
         guard bounds.width > 0, bounds.height > 0 else { return .zero }
-        let scale = min(bounds.width / desktopSize.width, bounds.height / desktopSize.height) * zoom
-        let size = CGSize(width: desktopSize.width * scale, height: desktopSize.height * scale)
+        let region = visibleRegion
+        let width = desktopSize.width * region.width, height = desktopSize.height * region.height
+        let scale = min(bounds.width / width, bounds.height / height) * zoom
+        let size = CGSize(width: width * scale, height: height * scale)
         return CGRect(x: (bounds.width - size.width) / 2 + zoomOffset.x, y: (bounds.height - size.height) / 2 + zoomOffset.y, width: size.width, height: size.height)
     }
-    override func layoutSubviews() { super.layoutSubviews(); surface?.frame = videoRect; fingerPad.frame = bounds; layoutCursor() }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        videoClip.frame = videoRect
+        let region = visibleRegion
+        let w = videoClip.bounds.width / region.width, h = videoClip.bounds.height / region.height
+        surface?.frame = CGRect(x: -region.minX * w, y: -region.minY * h, width: w, height: h)
+        fingerPad.frame = bounds
+        layoutCursor()
+    }
     func setCaptureSurface(_ next: CaptureSurface?) {
         guard captureSurface != next else { return }
         // Even two different iPhones can have identical frame dimensions.
@@ -290,9 +328,8 @@ final class DesktopCanvas: UIView, UIPointerInteractionDelegate, UIGestureRecogn
         simulatorFingers = []; ignoringRemainingFinger = false
         zoom = 1; zoomOffset = .zero
         captureSurface = next
-        simulatorMenuTap.isEnabled = next?.simulator == true
         cursorView.isHidden = next?.simulator == true
-        accessibilityLabel = next?.simulator == true ? "远程 iPhone 模拟器" : "远程 Mac 桌面"
+        accessibilityLabel = next?.simulator == true ? "远程模拟器" : "远程 Mac 桌面"
         updateSurfaceVisibility()
         setNeedsLayout()
     }
@@ -324,7 +361,8 @@ final class DesktopCanvas: UIView, UIPointerInteractionDelegate, UIGestureRecogn
             self?.setNeedsLayout()
         }
         view.onFirstPicture = { [weak self] in self?.onFirstFrame?() }
-        insertSubview(view, at: 0)
+        videoClip.addSubview(view)
+        setNeedsLayout()
         surface = view
         updateSurfaceVisibility()
         next.add(view.sink)
@@ -383,7 +421,10 @@ final class DesktopCanvas: UIView, UIPointerInteractionDelegate, UIGestureRecogn
         return pool.filter { $0.type == .direct || $0.type == .pencil }
     }
     private func sendSimulatorFingers(_ phase: SimulatorTouchPhase) {
-        let points = simulatorFingers.compactMap { normalized($0.location(in: self), clamp: true) }
+        let region = visibleRegion
+        let points = simulatorFingers.compactMap { normalized($0.location(in: self), clamp: true) }.map {
+            NormalizedPoint(x: min(1, region.minX + $0.x * region.width), y: min(1, region.minY + $0.y * region.height))
+        }
         guard let first = points.first else { return }
         onInput?(.simulatorTouch(phase, first, points.dropFirst().first))
     }

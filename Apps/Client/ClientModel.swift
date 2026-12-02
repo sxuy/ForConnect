@@ -60,12 +60,25 @@ enum RemoteDesktopResolution: String, CaseIterable {
     @Published private(set) var connectionState = DesktopConnectionState()
     @Published private(set) var supportsSimulator = false
     @Published private(set) var captureSurface: CaptureSurface?
-    @Published private(set) var followsSimulator = UserDefaults.standard.object(forKey: "desktop.followIPhoneSimulator") as? Bool ?? true
     var showingSimulator: Bool { captureSurface?.simulator == true }
-    func setFollowsSimulator(_ enabled: Bool) {
-        followsSimulator = enabled
-        UserDefaults.standard.set(enabled, forKey: "desktop.followIPhoneSimulator")
-        if supportsSimulator { rtc?.send(.followIPhoneSimulator(enabled)) }
+    func enterSimulator() {
+        guard connected, !privateDesktop else { return }
+        guard supportsSimulator else { notice = "请更新 Mac 主机以使用带主屏幕按钮的沉浸式模拟器。"; return }
+        #if targetEnvironment(simulator)
+        let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
+        #else
+        let model = DeviceIcon.localModel
+        #endif
+        rtc?.send(.selectSimulatorWindow(preferredModel: model ?? (UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")))
+    }
+    func returnToDesktop() {
+        guard let rtc else {
+            // A recovering session will start on the desktop. Retire its stale simulator frame now.
+            video = nil
+            captureSurface = nil
+            return
+        }
+        rtc.send(.followIPhoneSimulator(false))
     }
     private var supportsExperience = false
     private var logicalSessionID = UUID()
@@ -484,8 +497,9 @@ enum RemoteDesktopResolution: String, CaseIterable {
         if event == .releaseAll { releaseInputs(); return }
         guard foreground, (connected && connectionState.acceptsInput) || event == .releaseAll else { return }
         guard let id = sessionID, let rtc else { return }
-        if showingSimulator {
-            guard case .simulatorTouch = event else { return }
+        switch event {
+        case .simulatorTouch, .simulatorHome: guard showingSimulator else { return }
+        default: guard !showingSimulator else { return }
         }
         if case .move(let point) = event {
             pointerSequence += 1; cursor.point = point
@@ -790,7 +804,7 @@ enum RemoteDesktopResolution: String, CaseIterable {
                 }
                 guard capabilities.screenCapture else { fail("请在远端 Mac 的系统设置 → 隐私与安全性 → 屏幕录制中授权 ForConnect。", failure: .permission); return }
                 guard capabilities.accessibility else { fail("请在远端 Mac 的系统设置 → 隐私与安全性 → 辅助功能中授权 ForConnect。", failure: .permission); return }
-                supportsSimulator = UIDevice.current.userInterfaceIdiom == .phone && capabilities.simulatorWindowV1 == true
+                supportsSimulator = capabilities.manualSimulatorWindowV1 == true && capabilities.simulatorHomeButtonV1 == true
                 supportsVirtualDisplay = capabilities.virtualDisplay
                 supportsLiveResize = capabilities.liveDisplayResize == true
                 if !supportsVirtualDisplay { resolution = .mainDisplay }
@@ -871,6 +885,10 @@ enum RemoteDesktopResolution: String, CaseIterable {
     }
     func displayCaptureSurface(_ surface: CaptureSurface) {
         guard surface.width > 0, surface.height > 0, captureSurface != surface else { return }
+        if let rect = surface.deviceScreen {
+            guard surface.simulator, rect.width > 0, rect.height > 0,
+                  rect.minX >= 0, rect.minY >= 0, rect.maxX <= 1.000001, rect.maxY <= 1.000001 else { return }
+        }
         releaseInputs()
         captureSurface = surface
         if surface.simulator { resizeTask?.cancel(); showKeyboard = false }
@@ -921,7 +939,7 @@ enum RemoteDesktopResolution: String, CaseIterable {
         if resume == nil { lastRequestedSize = size }
         var request = SessionRequest(takeover: takeover, display: .init(logicalWidth: Int(size.width), logicalHeight: Int(size.height), hiDPI: true, quality: quality, frameRate: frameRate), transportMode: activeTransportMode, placement: resolution.placement, resumeSessionID: resume, restartICE: restartICE, freshInput: true, compression: supportsCompression ? ((activeCompression == .automatic || activeCompression == .hevc) && !supportsHEVC ? .compatible : activeCompression) : nil)
         request.connectionBudgetMS = remainingConnectionBudgetMS
-        request.followIPhoneSimulator = supportsSimulator ? followsSimulator : nil
+        request.followIPhoneSimulator = supportsSimulator ? false : nil
         request.directMediaOnly = activeTransportMode == .direct
 
         request.experienceMode = supportsExperience ? .automatic : nil

@@ -356,7 +356,7 @@ struct HostPairingPane: View {
                 ContentUnavailableView {
                     Label(model.desiredRunning ? "正在连接服务" : "远程访问已关闭", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                 } description: {
-                    Text(model.desiredRunning ? model.status : "开启远程访问后，iPhone、iPad 或其他 Mac 才能配对这台 Mac。")
+                    Text(model.desiredRunning ? model.status : "开启远程访问后，iPhone 或 iPad 才能配对这台 Mac。")
                 } actions: {
                     if !model.desiredRunning {
                         Button("开启远程访问") { Task { await model.start() } }
@@ -395,8 +395,8 @@ struct HostPairingPane: View {
                 VStack(spacing: 6) {
                     Text("用 ForConnect 扫描二维码").font(.title2.weight(.semibold))
                     Text(display == nil
-                         ? "当前连接服务使用完整配对链接。在另一台设备上打开 ForConnect 并扫描二维码。"
-                         : "在 iPhone、iPad 或另一台 Mac 上打开 ForConnect，扫描二维码或输入下方配对码。")
+                         ? "当前连接服务使用完整配对链接。在iPhone 或 iPad 上打开 ForConnect 并扫描二维码。"
+                         : "在 iPhone 或 iPad 上打开 ForConnect，扫描二维码或输入下方配对码。")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: 400)
                 }
@@ -451,7 +451,7 @@ private struct HostDevicesView: View {
                 ContentUnavailableView {
                     Label("还没有已授权设备", systemImage: "laptopcomputer.and.iphone")
                 } description: {
-                    Text("用 iPhone、iPad 或另一台 Mac 扫描配对码后，设备会显示在这里。")
+                    Text("用 iPhone 或 iPad 扫描配对码后，设备会显示在这里。")
                 } actions: {
                     Button("配对新设备") { navigation.pane = .pairing }
                         .disabled(!model.running)

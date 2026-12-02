@@ -111,7 +111,6 @@
 		E7166FA5D1EAA0DA7E0B99D0 /* DesktopBackgroundPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09E0B7D90D410A8ED067C36B /* DesktopBackgroundPolicy.swift */; };
 		E738035155D6CE2377262A5B /* RemoteInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64F8229A23B5217EFAF0C96 /* RemoteInputView.swift */; };
 		E92720D65E3C700E6A152CFB /* LockedUseClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B631051138180C517EDA0F8B /* LockedUseClient.swift */; };
-		E93ECEFEB3D89638C35EFBEA /* MacClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A81F1B45B3A64E37DE82A07F /* MacClient.swift */; };
 		E993C046DD30C5BC3B6F2B8D /* HostUpdateReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A41668344706DB6D4DF08AA /* HostUpdateReadiness.swift */; };
 		EC73FA4D1E71248E24C416E3 /* PrivacyGuardWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = C130046D1FD24372D97699B0 /* PrivacyGuardWire.swift */; };
 		EFC12A5702B5577485E00A26 /* StudioMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E14EB069831BF3A2D1ACEF6 /* StudioMessages.swift */; };
@@ -285,7 +284,6 @@
 		95E943ED48ADBC285F85BB62 /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
 		9ADD6E47BD99E2AF31C8CB53 /* InputInjector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjector.swift; sourceTree = "<group>"; };
 		A5B18B8CC8864D0F2D506E06 /* ProjectChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectChat.swift; sourceTree = "<group>"; };
-		A81F1B45B3A64E37DE82A07F /* MacClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacClient.swift; sourceTree = "<group>"; };
 		AC349918A125E8E669DD2FE0 /* ChatActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatActivity.swift; sourceTree = "<group>"; };
 		ACEA1041D161185956EA721C /* DirectDesktopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectDesktopTests.swift; sourceTree = "<group>"; };
 		AFA2627EA5C289A1E9A5A4F6 /* ForConnectDesktopActivity.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ForConnectDesktopActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -445,7 +443,6 @@
 				4A41668344706DB6D4DF08AA /* HostUpdateReadiness.swift */,
 				9ADD6E47BD99E2AF31C8CB53 /* InputInjector.swift */,
 				E55DD61A4D1D5EDBA8BFC0B7 /* LockedUseController.swift */,
-				A81F1B45B3A64E37DE82A07F /* MacClient.swift */,
 				8E2D4D842853DAB1E383C115 /* MacClipboardStream.swift */,
 				53EA78C6CE82DD87C796C7C0 /* ProjectChatHost.swift */,
 				D228DB7DA47B5EF03A369365 /* ScreenCapture.swift */,
@@ -985,7 +982,6 @@
 				21F06D0EB72D488ADD8A7106 /* LockedUseController.swift in Sources */,
 				F6995FAE7F612E5A8558AD05 /* LockedUseServiceProtocol.swift in Sources */,
 				F4FAF73D092D5E6FE43E7F3E /* LockedUseSystem.swift in Sources */,
-				E93ECEFEB3D89638C35EFBEA /* MacClient.swift in Sources */,
 				06EDAB0F2A6D7CC9139FE901 /* MacClipboardStream.swift in Sources */,
 				141E2465A00D7163C9333B8E /* NetworkStatus.swift in Sources */,
 				D0C29748AA42755B5E33C4ED /* PairingStore.swift in Sources */,

@@ -1,6 +1,5 @@
 import AppKit
 import ForConnectCore
-import VideoToolbox
 import Security
 
 /// All rectangles use Quartz points, with the origin at the top left.
@@ -13,6 +12,26 @@ struct SimulatorWindow: Equatable {
     let deviceID: UUID
     let developerDirectory: String
     let orientation: String
+
+    func hasSameCaptureGeometry(as other: SimulatorWindow) -> Bool {
+        id == other.id && pid == other.pid && deviceID == other.deviceID && orientation == other.orientation
+            && frame.size == other.frame.size
+            && screen.offsetBy(dx: -frame.minX, dy: -frame.minY) == other.screen.offsetBy(dx: -other.frame.minX, dy: -other.frame.minY)
+    }
+
+    var deviceScreen: CGRect {
+        let local = screen.intersection(frame).offsetBy(dx: -frame.minX, dy: -frame.minY)
+        return CGRect(x: local.minX / frame.width, y: local.minY / frame.height,
+                      width: local.width / frame.width, height: local.height / frame.height)
+    }
+
+    func screenPoint(fromWindow point: NormalizedPoint, clamp: Bool) -> NormalizedPoint? {
+        let rect = deviceScreen
+        let x = (point.x - rect.minX) / rect.width, y = (point.y - rect.minY) / rect.height
+        if clamp { return NormalizedPoint(x: min(1, max(0, x)), y: min(1, max(0, y))) }
+        let position = NormalizedPoint(x: x, y: y)
+        return position.isValid ? position : nil
+    }
 
     var stillPresented: Bool {
         guard let window = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first,
@@ -32,11 +51,12 @@ struct SimulatorWindow: Equatable {
 }
 
 actor SimulatorWindowDiscovery {
-    private struct Phone {
+    private struct BootedDevice {
         let id: UUID
         let aspect: CGFloat
+        let model: String
     }
-    private var phones: [String: Phone] = [:]
+    private var devices: [String: BootedDevice] = [:]
     private var catalogTime = -Double.infinity
     private var developerDirectory = ""
     private var verifiedOwners: Set<pid_t> = []
@@ -48,7 +68,7 @@ actor SimulatorWindowDiscovery {
     }
     private var lastPose: DisplayPose?
 
-    func find(keeping previous: CGWindowID?) -> SimulatorWindow? {
+    func find(preferredModel: String?, selected: SimulatorWindow?) -> SimulatorWindow? {
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] else { return nil }
         let candidates = windows.filter {
             guard $0[kCGWindowLayer as String] as? Int == 0,
@@ -59,31 +79,37 @@ actor SimulatorWindowDiscovery {
         verifiedOwners.formIntersection(candidates.compactMap { $0[kCGWindowOwnerPID as String] as? Int32 })
         guard !candidates.isEmpty else { return nil }
         let now = ProcessInfo.processInfo.systemUptime
-        if now - catalogTime >= 5 {
+        if selected == nil || now - catalogTime >= 5 {
             catalogTime = now
             // A window owner never supplies a path to executable developer tools.
             let selection = Self.command("/usr/bin/xcode-select", ["--print-path"])
             developerDirectory = selection.flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            phones = developerDirectory.isEmpty ? [:] : Self.bootedPhones(developer: developerDirectory)
+            devices = developerDirectory.isEmpty ? [:] : Self.bootedDevices(developer: developerDirectory)
         }
-        // Preserve the chosen device while it exists, otherwise use front-to-back order.
-        let ordered = candidates.filter { $0[kCGWindowNumber as String] as? UInt32 == previous }
-                    + candidates.filter { $0[kCGWindowNumber as String] as? UInt32 != previous }
-        for info in ordered {
-            guard let owner = info[kCGWindowOwnerPID as String] as? Int32 else { continue }
-            if !verifiedOwners.contains(owner) {
+        let names = devices.keys.sorted { $0.count > $1.count }
+        let family = preferredModel?.hasPrefix("iPad") == true ? "iPad" : "iPhone"
+        let identified = candidates.compactMap { info -> ([String: Any], String, BootedDevice)? in
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let title = info[kCGWindowName as String] as? String,
+                  let name = names.first(where: { Self.matchesTitle(title, name: $0) }),
+                  let device = devices[name] else { return nil }
+            if let selected, id != selected.id || device.id != selected.deviceID { return nil }
+            return (info, name, device)
+        }
+        // Quartz provides front-to-back order within each preference.
+        let exact = identified.filter { $0.2.model == preferredModel }
+        let others = identified.filter { $0.2.model != preferredModel }
+        let ordered = exact + others.filter { $0.2.model.hasPrefix(family) } + others.filter { !$0.2.model.hasPrefix(family) }
+        for (info, name, device) in ordered {
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int32 else { continue }
+            if !verifiedOwners.contains(pid) {
                 var code: SecCode?, requirement: SecRequirement?
-                guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: owner] as CFDictionary, [], &code) == errSecSuccess,
+                guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess,
                       let code, SecRequirementCreateWithString("anchor apple" as CFString, [], &requirement) == errSecSuccess,
                       SecCodeCheckValidity(code, [], requirement) == errSecSuccess else { continue }
-                verifiedOwners.insert(owner)
+                verifiedOwners.insert(pid)
             }
-            guard let title = info[kCGWindowName as String] as? String,
-                  let name = phones.keys.sorted(by: { $0.count > $1.count }).first(where: {
-                      Self.matchesTitle(title, name: $0)
-                  }), let phone = phones[name],
-                  let pid = info[kCGWindowOwnerPID as String] as? Int32,
-                  let id = info[kCGWindowNumber as String] as? UInt32,
+            guard let id = info[kCGWindowNumber as String] as? UInt32,
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { continue }
             let app = AXUIElementCreateApplication(pid)
@@ -91,23 +117,23 @@ actor SimulatorWindowDiscovery {
             for window in Self.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
                 guard Self.rect(window) == frame,
                       let axTitle = Self.attribute(window, kAXTitleAttribute) as? String, Self.matchesTitle(axTitle, name: name),
-                      let screen = Self.screenRect(in: window, frame: frame, aspect: phone.aspect) else { continue }
+                      let screen = Self.screenRect(in: window, frame: frame, aspect: device.aspect) else { continue }
                 let landscape = screen.width > screen.height
                 let pose: String
-                if let lastPose, lastPose.device == phone.id, lastPose.landscape == landscape, now - lastPose.observed < 2 {
+                if let lastPose, lastPose.device == device.id, lastPose.landscape == landscape, now - lastPose.observed < 2 {
                     pose = lastPose.orientation
                 } else {
-                    let args = ["device", "info", "displays", "--device", phone.id.uuidString, "--timeout", "5", "-j", "-"]
+                    let args = ["device", "info", "displays", "--device", device.id.uuidString, "--timeout", "5", "-j", "-"]
                     let result = Self.runDeveloperTool("devicectl", args, developer: developerDirectory)?["result"] as? [String: Any]
-                    let legacy = (UserDefaults(suiteName: "com.apple.iphonesimulator")?.dictionary(forKey: "DevicePreferences")?[phone.id.uuidString] as? [String: Any])?["SimulatorWindowOrientation"] as? String
+                    let legacy = (UserDefaults(suiteName: "com.apple.iphonesimulator")?.dictionary(forKey: "DevicePreferences")?[device.id.uuidString] as? [String: Any])?["SimulatorWindowOrientation"] as? String
                     let primary = (result?["displays"] as? [[String: Any]])?.first { $0["primary"] as? Bool == true }
                     let rotations = ["rot0": "portrait", "rot90": "landscapeRight", "rot180": "portraitUpsideDown", "rot270": "landscapeLeft"]
                     let value = (primary?["currentOrientation"] as? String).flatMap { rotations[$0] } ?? legacy ?? "portrait"
                     pose = value.prefix(1).lowercased() + value.dropFirst()
-                    lastPose = DisplayPose(device: phone.id, landscape: landscape, orientation: pose, observed: now)
+                    lastPose = DisplayPose(device: device.id, landscape: landscape, orientation: pose, observed: now)
                 }
                 guard landscape == (pose == "landscapeLeft" || pose == "landscapeRight") else { continue }
-                return SimulatorWindow(id: id, pid: pid, frame: frame, screen: screen, deviceID: phone.id,
+                return SimulatorWindow(id: id, pid: pid, frame: frame, screen: screen, deviceID: device.id,
                                        developerDirectory: developerDirectory, orientation: pose)
             }
         }
@@ -132,7 +158,7 @@ actor SimulatorWindowDiscovery {
         // Device Hub exposes its display as an AXGroup, older Simulator versions
         // also use AXUnknown. Stop at the screen, without inspecting the guest UI.
         var level = [window]
-        for _ in 0..<5 {
+        for _ in 0..<8 {
             var next: [AXUIElement] = []
             var matches: [CGRect] = []
             for parent in level {
@@ -173,75 +199,26 @@ actor SimulatorWindowDiscovery {
         return process.terminationStatus == 0 ? data : nil
     }
 
-    private static func bootedPhones(developer: String) -> [String: Phone] {
+    private static func bootedDevices(developer: String) -> [String: BootedDevice] {
         guard let catalog = runDeveloperTool("simctl", ["list", "-j"], developer: developer),
               let types = catalog["devicetypes"] as? [[String: Any]],
               let devices = catalog["devices"] as? [String: [[String: Any]]] else { return [:] }
-        var result: [String: Phone] = [:]
+        var result: [String: BootedDevice] = [:]
         var ambiguous: Set<String> = []
         for device in devices.values.joined() where device["state"] as? String == "Booted" {
             guard let typeID = device["deviceTypeIdentifier"] as? String,
-                  typeID.hasPrefix("com.apple.CoreSimulator.SimDeviceType.iPhone-"),
                   let name = device["name"] as? String, let udid = device["udid"] as? String, let id = UUID(uuidString: udid),
-                  let path = types.first(where: { $0["identifier"] as? String == typeID })?["bundlePath"] as? String,
+                  let type = types.first(where: { $0["identifier"] as? String == typeID }),
+                  let model = type["modelIdentifier"] as? String, model.hasPrefix("iPhone") || model.hasPrefix("iPad"),
+                  let path = type["bundlePath"] as? String,
                   let plist = NSDictionary(contentsOfFile: path + "/Contents/Resources/capabilities.plist"),
                   let caps = plist["capabilities"] as? [String: Any],
                   let dimensions = caps["ScreenDimensionsCapability"] as? [String: Any],
                   let width = dimensions["main-screen-width"] as? Double,
                   let height = dimensions["main-screen-height"] as? Double, width > 0, height > width else { continue }
             if result[name] != nil { ambiguous.insert(name) }
-            result[name] = Phone(id: id, aspect: width / height)
+            result[name] = BootedDevice(id: id, aspect: width / height, model: model)
         }
         return result.filter { !ambiguous.contains($0.key) }
-    }
-}
-
-/// ScreenCaptureKit ignores sourceRect for desktop-independent windows. Crop
-/// the isolated window in hardware before any frame reaches WebRTC.
-final class SimulatorFrameCrop {
-    private let window: SimulatorWindow
-    private let transfer: VTPixelTransferSession
-    private var pool: CVPixelBufferPool?
-    private var outputSize = CGSize.zero
-
-    init?(_ window: SimulatorWindow) {
-        var session: VTPixelTransferSession?
-        guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session) == noErr,
-              let session, VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_ScalingMode,
-                                                value: kVTScalingMode_CropSourceToCleanAperture) == noErr else { return nil }
-        self.window = window; transfer = session
-    }
-
-    func crop(_ source: CVPixelBuffer) -> CVPixelBuffer? {
-        let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source)
-        let sx = CGFloat(width) / window.frame.width, sy = CGFloat(height) / window.frame.height
-        let screen = window.screen.offsetBy(dx: -window.frame.minX, dy: -window.frame.minY)
-        let w = max(2, Int((screen.width * sx / 2).rounded()) * 2)
-        let h = max(2, Int((screen.height * sy / 2).rounded()) * 2)
-        let size = CGSize(width: w, height: h)
-        if size != outputSize || pool == nil {
-            let format: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: CVPixelBufferGetPixelFormatType(source),
-                                           kCVPixelBufferWidthKey: w, kCVPixelBufferHeightKey: h,
-                                           kCVPixelBufferIOSurfacePropertiesKey: [:] as NSDictionary]
-            guard CVPixelBufferPoolCreate(nil, nil, format as CFDictionary, &pool) == kCVReturnSuccess else { return nil }
-            outputSize = size
-        }
-        var output: CVPixelBuffer?
-        guard let pool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &output) == kCVReturnSuccess, let output else { return nil }
-        let aperture: [CFString: CGFloat] = [
-            kCVImageBufferCleanApertureWidthKey: screen.width * sx,
-            kCVImageBufferCleanApertureHeightKey: screen.height * sy,
-            kCVImageBufferCleanApertureHorizontalOffsetKey: screen.midX * sx - CGFloat(width) / 2,
-            kCVImageBufferCleanApertureVerticalOffsetKey: screen.midY * sy - CGFloat(height) / 2
-        ]
-        var mode = CVAttachmentMode.shouldNotPropagate
-        let original = CVBufferCopyAttachment(source, kCVImageBufferCleanApertureKey, &mode)
-        CVBufferSetAttachment(source, kCVImageBufferCleanApertureKey, aperture as CFDictionary, .shouldNotPropagate)
-        defer {
-            if let original { CVBufferSetAttachment(source, kCVImageBufferCleanApertureKey, original, mode) }
-            else { CVBufferRemoveAttachment(source, kCVImageBufferCleanApertureKey) }
-        }
-        guard VTPixelTransferSessionTransferImage(transfer, from: source, to: output) == noErr else { return nil }
-        return output
     }
 }
