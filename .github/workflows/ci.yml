@@ -1,0 +1,25 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  gateway:
+    name: Go 网关
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Server/go.mod
+          cache-dependency-path: Server/go.sum
+      - run: go test ./...
+        working-directory: Server
+  core:
+    name: Swift 核心包
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test --package-path Packages/ForConnectCore

@@ -48,10 +48,15 @@ ForConnect 让你用 iPhone 或 iPad 接着做 Mac 上的 Codex 项目。出门�
 
 ForConnect 采用 [MIT 许可证](LICENSE)。项目使用的第三方组件及许可见[第三方组件说明](THIRD_PARTY_NOTICES.md)。
 
+## 参与项目
+
+提交问题或改动前，请阅读[贡献指南](CONTRIBUTING.md)。安全问题请参阅[私密报告说明](SECURITY.md)。
+
 ## 项目文件结构
 
 ```text
 ForConnect/
+├── .github/                  # CI 工作流与协作模板
 ├── Apps/
 │   ├── Client/                # iPhone、iPad 客户端与聊天界面
 │   ├── Host/                  # Mac 主机、桌面采集与 Codex 接入
