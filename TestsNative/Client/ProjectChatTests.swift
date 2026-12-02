@@ -58,6 +58,8 @@ import XCTest
         let cold = ProjectChatClient(store: store)
         cold.activateLocalStorage(hostID: "pages")
         XCTAssertEqual(cold.lines.map(\.id), all.suffix(20).map(\.id))
+        cold.receive(ChatPacket(kind: "lines", room: room, lines: [all[0]], thread: "t"))
+        XCTAssertEqual(cold.lines.map(\.id), all.suffix(20).map(\.id))
         cold.loadOlderHistory()
         XCTAssertEqual(cold.lines.map(\.id), all.suffix(40).map(\.id))
         cold.loadOlderHistory()

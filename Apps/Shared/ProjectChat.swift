@@ -1572,15 +1572,26 @@ struct ChatPacket: Codable {
         }
         var existingIDs = Set(target.lines.map(\.id))
         var added = 0
+        var addedInWindow = 0
+        let firstDate = target.lines.first?.date
+        let lastDate = target.lines.last?.date
+        var needsSort = false
         for var line in batch where existingIDs.insert(line.id).inserted {
+            // A reconnect may redeliver an acknowledged line outside the loaded page.
+            if target.hasOlderLocalLines, let firstDate, line.date <= firstDate, let storageHostID,
+               (try? store.containsLine(line.id, room: targetID, host: storageHostID)) == true { continue }
+
             if line.isReplyPreview == true, let tid = line.codexTurnID,
                target.lines.contains(where: { $0.codexTurnID == tid && $0.role == "assistant" && $0.isReplyPreview != true }) { continue }
             if let clientTurnID, !clientTurnID.isEmpty, line.codexTurnID == nil, line.origin != .localOnly {
                 line.codexTurnID = clientTurnID
             }
+            if let lastDate, line.date < lastDate { needsSort = true }
+            if line.date >= (lines.first?.date ?? .distantPast) { addedInWindow += 1 }
             target.lines.append(line)
             added += 1
         }
+        if needsSort { target.lines.sort { $0.date < $1.date } }
         if let project, target.project != project { target.project = project; metadataChanged = true }
         if let thread, !thread.isEmpty, target.thread != thread { target.thread = thread; metadataChanged = true }
         if let title, target.title != title { target.title = title; metadataChanged = true }
@@ -1594,7 +1605,7 @@ struct ChatPacket: Codable {
         }
         saveRoom(target)
         if room == targetID {
-            visibleLimit = max(visibleLimit, lines.count + added)
+            visibleLimit = max(visibleLimit, lines.count + addedInWindow)
             publishHistory(target)
             self.project = target.project
             self.thread = target.thread

@@ -463,6 +463,11 @@ final class ChatHistoryStore {
         return try db.readRoom()
     }
 
+    func containsLine(_ id: UUID, room: UUID, host: String) throws -> Bool {
+        let file = folder(host).appendingPathComponent(room.uuidString + ".sqlite")
+        return try RoomDatabase(file).containsLine(id)
+    }
+
     func olderLines(in room: UUID, host: String, before line: UUID) throws -> (lines: [ChatLine], hasMore: Bool) {
         let file = folder(host).appendingPathComponent(room.uuidString + ".sqlite")
         return try RoomDatabase(file).page(before: line)
@@ -565,6 +570,17 @@ private final class RoomDatabase {
             var cached: CachedChatRoom = try row(stmt)
             (cached.lines, cached.hasOlderLocalLines) = try page(before: nil)
             return cached
+        }
+    }
+
+    func containsLine(_ id: UUID) throws -> Bool {
+        try statement("SELECT 1 FROM line WHERE id=?") { stmt in
+            sqlite3_bind_text(stmt, 1, id.uuidString, -1, transient)
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw CocoaError(.fileReadUnknown)
+            }
         }
     }
 
