@@ -588,7 +588,9 @@ enum RemoteDesktopResolution: String, CaseIterable {
 
     func sendChatAttachments(_ urls: [URL], kind: String, caption: String, to host: SavedHost) {
         guard !urls.isEmpty else { return }
-        let localCopies = chat.saveAttachmentCopies(urls)
+        guard chat.ready, chat.hostID == host.hostID, chat.project != nil || !chat.projects.isEmpty else {
+            chat.notice = "请先连接 Mac 并选择项目，再发送聊天附件。"; return
+        }
         var totalBytes: Int64 = 0
         var names: [String] = []
         for url in urls {
@@ -599,8 +601,9 @@ enum RemoteDesktopResolution: String, CaseIterable {
             names.append(url.lastPathComponent)
         }
         let requestID = UUID()
-        let meta = ChatAttachmentMeta(kind: kind, names: names, totalBytes: totalBytes, localFiles: localCopies.isEmpty ? nil : localCopies)
-        guard let targetRoom = chat.appendLocalAttachmentMessage(id: requestID, text: caption, attachment: meta, delivered: false) else {
+        let meta = ChatAttachmentMeta(kind: kind, names: names, totalBytes: totalBytes, transferID: chat.supportsWorkspaceTools ? requestID : nil)
+        guard let targetRoom = chat.appendLocalAttachmentMessage(id: requestID, text: caption, attachment: meta, delivered: false),
+              let scope = chat.workspaceScope else {
             return
         }
         let currentProject = chat.project
@@ -609,18 +612,27 @@ enum RemoteDesktopResolution: String, CaseIterable {
             guard let self else { return }
             do {
                 let creds = try self.activeHostCredentials(for: host)
+                async let cached: Void = self.chat.cacheAttachment(urls, message: requestID, in: scope)
                 _ = try await self.files.sendFiles(
                     urls,
                     credentials: creds,
                     purpose: .chat(requestID: requestID, roomID: targetRoom, project: currentProject, thread: currentThread, caption: caption)
                 )
-                self.chat.markDelivered(requestID, in: targetRoom)
+                await cached
+                if self.chat.hostID == scope.host { self.chat.markDelivered(requestID, in: targetRoom) }
             } catch {
                 if !(error is CancellationError) {
                     self.chat.notice = "附件发送失败：\(error.localizedDescription)"
                 }
             }
         }
+    }
+
+    func fetchChatAttachment(_ message: UUID, in scope: ChatWorkspaceScope, from host: SavedHost) async throws {
+        guard chat.ready, chat.workspaceScope == scope, host.hostID == scope.host else { throw ConnectionFault.unavailable("请先连接此聊天室的 Mac。") }
+        let urls = try await files.pullRemoteSelection(credentials: activeHostCredentials(for: host), attachment: .init(room: scope.room, message: message))
+        await chat.cacheAttachment(urls, message: message, in: scope)
+        receivedFiles = files.receivedFiles
     }
 
     func pullRemoteFiles(from host: SavedHost? = nil) {

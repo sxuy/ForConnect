@@ -52,6 +52,11 @@ struct FileTransferSignal: Codable, Equatable {
     var candidateIndex: Int32?
 }
 
+struct ChatAttachmentReference: Codable, Equatable {
+    let room: UUID
+    let message: UUID
+}
+
 enum FileChannelControl: Codable, Equatable {
     case start(id: UUID, names: [String], total: Int64, purpose: FileTransferPurposeWire)
     case file(id: UUID, name: String, size: UInt64)
@@ -60,6 +65,7 @@ enum FileChannelControl: Codable, Equatable {
     case receipt(id: UUID, serial: Int, ok: Bool, savedPaths: [String]?, error: String?)
     case cancel(id: UUID, reason: String?)
     case pullSelection(id: UUID)
+    case pullChatAttachment(id: UUID, reference: ChatAttachmentReference)
 }
 
 enum FileChannelFrame: Equatable {
@@ -106,7 +112,7 @@ enum FileChannelWire {
         }
     }
 
-    static func saveUniqueFiles(_ stagedURLs: [URL], in folder: URL) throws -> [URL] {
+    static func saveUniqueFiles(_ stagedURLs: [URL], in folder: URL, copying: Bool = false) throws -> [URL] {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         var saved: [URL] = []
@@ -121,7 +127,8 @@ enum FileChannelWire {
                     let candidate = stem + " (\(suffix))" + (ext.isEmpty ? "" : "." + ext)
                     dest = folder.appendingPathComponent(candidate)
                 }
-                try fm.moveItem(at: source, to: dest)
+                if copying { try fm.copyItem(at: source, to: dest) }
+                else { try fm.moveItem(at: source, to: dest) }
                 saved.append(dest)
             }
             return saved
@@ -129,6 +136,31 @@ enum FileChannelWire {
             for item in saved { try? fm.removeItem(at: item) }
             throw error
         }
+    }
+}
+
+@MainActor private final class FileChannelWaiters {
+    private var pending: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    func wait(seconds: Double, timeoutMessage: String) async throws {
+        let id = UUID()
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            pending.removeValue(forKey: id)?.resume(throwing: ConnectionFault.unavailable(timeoutMessage))
+        }
+        defer { deadline.cancel() }
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { pending[id] = $0 }
+        } onCancel: {
+            Task { @MainActor in self.pending.removeValue(forKey: id)?.resume(throwing: CancellationError()) }
+        }
+    }
+
+    func finish(_ result: Result<Void, Error>) {
+        let replies = pending
+        pending.removeAll()
+        for reply in replies.values { reply.resume(with: result) }
     }
 }
 
@@ -143,7 +175,7 @@ enum FileChannelWire {
     private var peer: RTCPeerConnection?
     private var channel: RTCDataChannel?
     private var pendingCandidates: [RTCIceCandidate] = []
-    private var openWaiters: [CheckedContinuation<Void, Error>] = []
+    private let openWaiters = FileChannelWaiters()
     private var closed = false
 
     private struct InboundContext {
@@ -164,6 +196,7 @@ enum FileChannelWire {
     var onDisconnected: (() -> Void)?
     var onInstallInbound: ((_ id: UUID, _ staged: [URL], _ purpose: FileTransferPurposeWire) throws -> [URL])?
     var onPullSelection: ((_ id: UUID) -> Void)?
+    var onPullAttachment: ((UUID, ChatAttachmentReference) -> Void)?
 
     var isReady: Bool { !closed && channel?.readyState == .open }
     var hasActiveTransfers: Bool { !inbound.isEmpty || activeOutboundCount > 0 }
@@ -292,26 +325,7 @@ enum FileChannelWire {
     func waitUntilOpen(timeoutSeconds: Double = 20) async throws {
         if isReady { return }
         guard !closed else { throw ConnectionFault.unavailable("文件通道已关闭。") }
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
-                if self.isReady { return }
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    if self.isReady {
-                        continuation.resume()
-                    } else if self.closed {
-                        continuation.resume(throwing: ConnectionFault.unavailable("文件通道已关闭。"))
-                    } else {
-                        self.openWaiters.append(continuation)
-                    }
-                }
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(timeoutSeconds))
-                throw ConnectionFault.unavailable("建立独立文件传输通道超时，请确认主机在线。")
-            }
-            _ = try await group.next()
-            group.cancelAll()
-        }
+        try await openWaiters.wait(seconds: timeoutSeconds, timeoutMessage: "建立独立文件传输通道超时，请确认主机在线。")
     }
 
     func cancelTransfer(_ id: UUID) {
@@ -323,9 +337,9 @@ enum FileChannelWire {
         }
     }
 
-    func requestRemoteSelection(_ id: UUID) throws {
+    func requestRemoteSelection(_ id: UUID, attachment: ChatAttachmentReference? = nil) throws {
         onActivity?()
-        try sendFrame(.control(.pullSelection(id: id)))
+        try sendFrame(.control(attachment.map { .pullChatAttachment(id: id, reference: $0) } ?? .pullSelection(id: id)))
     }
 
     @discardableResult
@@ -549,21 +563,17 @@ enum FileChannelWire {
             }
         case .pullSelection(let id):
             onPullSelection?(id)
+        case .pullChatAttachment(let id, let reference):
+            onPullAttachment?(id, reference)
         }
     }
 
     private func resumeWaitersIfOpen() {
-        guard isReady, !openWaiters.isEmpty else { return }
-        let waiters = openWaiters
-        openWaiters.removeAll()
-        waiters.forEach { $0.resume() }
+        if isReady { openWaiters.finish(.success(())) }
     }
 
     private func failWaiters(_ error: Error) {
-        guard !openWaiters.isEmpty else { return }
-        let waiters = openWaiters
-        openWaiters.removeAll()
-        waiters.forEach { $0.resume(throwing: error) }
+        openWaiters.finish(.failure(error))
     }
 
     func close() {
@@ -604,9 +614,9 @@ enum FileChannelWire {
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         guard dataChannel.label == FileChannelWire.channelLabel else { return }
-        Task { @MainActor [weak self] in
+        dataChannel.delegate = self
+        DispatchQueue.main.async { [weak self] in
             guard let self, !self.closed else { return }
-            dataChannel.delegate = self
             self.channel = dataChannel
             self.resumeWaitersIfOpen()
         }
@@ -614,7 +624,7 @@ enum FileChannelWire {
 
     nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         let state = dataChannel.readyState
-        Task { @MainActor [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self, !self.closed else { return }
             if state == .open {
                 self.resumeWaitersIfOpen()
@@ -627,7 +637,8 @@ enum FileChannelWire {
 
     nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         let copy = Data(buffer.data)
-        Task { @MainActor [weak self] in
+        // Preserve WebRTC's ordered sequence of start, file, bytes and receipts.
+        DispatchQueue.main.async { [weak self] in
             self?.handleIncomingData(copy)
         }
     }
@@ -654,7 +665,8 @@ enum FileChannelWire {
     private var session: RelaySession?
     private var engine: FileTransferEngine?
     private var usingChatFallback = false
-    private var signalWaiters: [CheckedContinuation<Void, Error>] = []
+    private let signalWaiters = FileChannelWaiters()
+    private var connecting: (id: UUID, task: Task<FileTransferEngine, Error>)?
     private var idleTask: Task<Void, Never>?
     private let receivedRoot: URL
 
@@ -705,13 +717,14 @@ enum FileChannelWire {
         return paths
     }
 
-    func pullRemoteSelection(credentials: RelayCredentials) async throws -> [URL] {
+    func pullRemoteSelection(credentials: RelayCredentials, attachment: ChatAttachmentReference? = nil) async throws -> [URL] {
         let currentEngine = try await ensureEngine(credentials: credentials)
         bumpIdleTimer()
         let pullID = UUID()
-        record(FileTransferRecord(id: pullID, direction: .download, names: ["正在读取 Mac 选中文件…"], bytes: 0, total: 0, phase: .connecting))
-        try currentEngine.requestRemoteSelection(pullID)
-        let deadline = ContinuousClock.now + .seconds(45)
+        record(FileTransferRecord(id: pullID, direction: .download, names: [attachment == nil ? "正在读取 Mac 选中文件…" : "正在取回聊天附件…"], bytes: 0, total: 0, phase: .connecting))
+        try currentEngine.requestRemoteSelection(pullID, attachment: attachment)
+        var deadline = ContinuousClock.now + .seconds(45)
+        var lastBytes: Int64 = 0
         while ContinuousClock.now < deadline {
             if let item = transfers.first(where: { $0.id == pullID }) {
                 switch item.phase {
@@ -721,7 +734,7 @@ enum FileChannelWire {
                 case .failed(let message):
                     throw ConnectionFault.unavailable(message)
                 case .connecting, .transferring:
-                    break
+                    if item.bytes > lastBytes { lastBytes = item.bytes; deadline = ContinuousClock.now + .seconds(45) }
                 }
             }
             try await Task.sleep(for: .milliseconds(50))
@@ -737,6 +750,8 @@ enum FileChannelWire {
     }
 
     func disconnect() {
+        connecting?.task.cancel()
+        connecting = nil
         idleTask?.cancel()
         idleTask = nil
         engine?.close()
@@ -747,9 +762,7 @@ enum FileChannelWire {
         transport = nil
         usingChatFallback = false
         activeHostID = nil
-        let waiters = signalWaiters
-        signalWaiters.removeAll()
-        waiters.forEach { $0.resume(throwing: ConnectionFault.unavailable("连接已断开")) }
+        signalWaiters.finish(.failure(ConnectionFault.unavailable("连接已断开")))
     }
 
     private func ensureEngine(credentials: RelayCredentials) async throws -> FileTransferEngine {
@@ -761,10 +774,21 @@ enum FileChannelWire {
         if let engine, engine.isReady {
             return engine
         }
+        if let connecting { return try await connecting.task.value }
+        let id = UUID()
+        let task = Task { try await openEngine(credentials: credentials) }
+        connecting = (id, task)
+        defer { if connecting?.id == id { connecting = nil } }
+        return try await task.value
+    }
+
+    private func openEngine(credentials: RelayCredentials) async throws -> FileTransferEngine {
+        try Task.checkCancellation()
         engine?.close()
         engine = nil
 
         try await ensureSignaling(credentials: credentials)
+        try Task.checkCancellation()
         let ice = (usingChatFallback ? fallbackICEProvider?() : transport?.ice) ?? transport?.rawICE ?? fallbackICEProvider?() ?? []
         let created = FileTransferEngine(initiator: true, iceServers: ice)
         created.onSignal = { [weak self] signal in
@@ -822,84 +846,42 @@ enum FileChannelWire {
         self.session = nextSession
 
         nextTransport.onReady = { [weak nextSession] in nextSession?.begin() }
-        nextTransport.onPermanentError = { [weak self] reason in
-            guard let self else { return }
-            if self.fallbackSendSignal != nil {
-                self.usingChatFallback = true
-                self.transport?.stop()
-                self.transport = nil
-                self.session = nil
-                let waiters = self.signalWaiters
-                self.signalWaiters.removeAll()
-                waiters.forEach { $0.resume() }
-            } else {
-                let waiters = self.signalWaiters
-                self.signalWaiters.removeAll()
-                waiters.forEach { $0.resume(throwing: ConnectionFault.unavailable(reason)) }
-            }
+        nextTransport.onPermanentError = { [weak self, weak nextSession] reason in
+            guard let self, let nextSession, session === nextSession else { return }
+            signalWaiters.finish(.failure(ConnectionFault.unavailable(reason)))
         }
         nextTransport.onMessage = { [weak self, weak nextSession] message in
+            guard let self, let nextSession, session === nextSession else { return }
             if message.type == "offline" || message.type == "filePeerOffline" {
-                nextSession?.reset()
-                let waiters = self?.signalWaiters ?? []
-                self?.signalWaiters.removeAll()
-                waiters.forEach { $0.resume(throwing: ConnectionFault.unavailable("主机当前离线。")) }
+                nextSession.reset()
+                signalWaiters.finish(.failure(ConnectionFault.unavailable("主机当前离线。")))
             } else {
-                nextSession?.receive(message)
+                nextSession.receive(message)
             }
         }
-        nextSession.onReady = { [weak self] in
-            guard let self else { return }
-            let waiters = self.signalWaiters
-            self.signalWaiters.removeAll()
-            waiters.forEach { $0.resume() }
+        nextSession.onReady = { [weak self, weak nextSession] in
+            guard let self, let nextSession, session === nextSession else { return }
+            signalWaiters.finish(.success(()))
         }
-        nextSession.onData = { [weak self] data in
-            guard let signal = try? JSONDecoder().decode(FileTransferSignal.self, from: data) else { return }
-            self?.engine?.receiveSignal(signal)
+        nextSession.onData = { [weak self, weak nextSession] data in
+            guard let self, let nextSession, session === nextSession, let signal = try? JSONDecoder().decode(FileTransferSignal.self, from: data) else { return }
+            engine?.receiveSignal(signal)
         }
-        nextSession.onError = { [weak self] reason in
-            guard let self else { return }
-            if self.fallbackSendSignal != nil {
-                self.usingChatFallback = true
-                let waiters = self.signalWaiters
-                self.signalWaiters.removeAll()
-                waiters.forEach { $0.resume() }
-            } else {
-                let waiters = self.signalWaiters
-                self.signalWaiters.removeAll()
-                waiters.forEach { $0.resume(throwing: ConnectionFault.unavailable(reason)) }
-            }
+        nextSession.onError = { [weak self, weak nextSession] reason in
+            guard let self, let nextSession, session === nextSession else { return }
+            signalWaiters.finish(.failure(ConnectionFault.unavailable(reason)))
         }
         nextTransport.start()
 
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
-                if self.usingChatFallback || (self.session?.ready == true && self.session?.transport.ready == true) {
-                    return
-                }
-                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                    self.signalWaiters.append(cont)
-                }
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(6))
-                throw ConnectionFault.unavailable("files_endpoint_timeout")
-            }
-            do {
-                _ = try await group.next()
-                group.cancelAll()
-            } catch {
-                group.cancelAll()
-                if self.fallbackSendSignal != nil {
-                    self.usingChatFallback = true
-                    self.transport?.stop()
-                    self.transport = nil
-                    self.session = nil
-                } else {
-                    throw ConnectionFault.unavailable("无法连接主机文件服务，请确认主机在线。")
-                }
-            }
+        do {
+            try await signalWaiters.wait(seconds: 6, timeoutMessage: "无法连接主机文件服务，请确认主机在线。")
+        } catch {
+            try Task.checkCancellation()
+            guard session === nextSession, fallbackSendSignal != nil else { throw error }
+            usingChatFallback = true
+            transport?.stop()
+            transport = nil
+            session = nil
         }
     }
 
@@ -945,7 +927,8 @@ enum FileChannelWire {
 @MainActor final class FileTransferHost {
     var iceProvider: () -> [RelayICE] = { [] }
     var sendFallbackSignal: ((_ device: String, _ text: String) -> Void)?
-    var onChatAttachment: ((_ device: String, _ requestID: UUID, _ roomID: UUID, _ project: String?, _ thread: String?, _ savedURLs: [URL], _ caption: String?) -> Void)?
+    var onChatAttachment: ((_ device: String, _ requestID: UUID, _ roomID: UUID, _ project: String?, _ thread: String?, _ savedURLs: [URL], _ names: [String], _ caption: String?) throws -> Void)?
+    var resolveChatAttachment: ((String, ChatAttachmentReference) throws -> [URL])?
     var onClipboardFilesInstalled: (([URL]) -> Void)?
     var resolveRemoteSelection: (() async -> [URL])?
 
@@ -1019,9 +1002,18 @@ enum FileChannelWire {
                     _ = board.writeObjects(saved as [NSURL])
                     self.onClipboardFilesInstalled?(saved)
                 case .chat(let requestID, let roomID, let project, let thread, let caption):
-                    self.onChatAttachment?(device, requestID, roomID, project, thread, saved, caption)
+                    try self.onChatAttachment?(device, requestID, roomID, project, thread, saved, staged.map(\.lastPathComponent), caption)
                 }
                 return saved
+            }
+            engine.onPullAttachment = { [weak self, weak engine] transferID, reference in
+                guard let self, let engine else { return }
+                Task {
+                    do {
+                        guard let urls = try self.resolveChatAttachment?(device, reference), !urls.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+                        _ = try await engine.sendFiles(urls, transferID: transferID, purpose: .downloads)
+                    } catch { engine.sendCancel(transferID, reason: "无法取回此会话的附件，请检查 Mac 上的原文件。") }
+                }
             }
             engine.onPullSelection = { [weak self, weak engine] transferID in
                 guard let self, let engine else { return }

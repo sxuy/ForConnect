@@ -17,6 +17,7 @@ struct ChatAttachmentMeta: Codable, Equatable {
     var names: [String]
     var totalBytes: Int64
     var localFiles: [String]? = nil
+    var transferID: UUID? = nil
 }
 
 struct ChatLine: Codable, Identifiable, Equatable {
@@ -30,6 +31,10 @@ struct ChatLine: Codable, Identifiable, Equatable {
     var codexTurnID: String? = nil
     var turnSequence: Int = 0
     var isReplyPreview: Bool? = nil
+    var changeRevision: Int?
+    var codexItemID: String? = nil
+    var isStreaming: Bool? = nil
+    var turnTrace: ChatTurnTrace? = nil
 
     var localOnly: Bool {
         get { origin == .localOnly }
@@ -45,7 +50,11 @@ struct ChatLine: Codable, Identifiable, Equatable {
         attachment: ChatAttachmentMeta? = nil,
         origin: MessageOrigin = .client,
         codexTurnID: String? = nil,
-        turnSequence: Int = 0
+        turnSequence: Int = 0,
+        changeRevision: Int? = nil,
+        codexItemID: String? = nil,
+        isStreaming: Bool? = nil,
+        turnTrace: ChatTurnTrace? = nil
     ) {
         self.id = id
         self.role = role
@@ -56,10 +65,15 @@ struct ChatLine: Codable, Identifiable, Equatable {
         self.origin = origin
         self.codexTurnID = codexTurnID
         self.turnSequence = turnSequence
+        self.changeRevision = changeRevision
+        self.codexItemID = codexItemID
+        self.isStreaming = isStreaming
+        self.turnTrace = turnTrace
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, role, text, date, delivery, attachment, origin, codexTurnID, turnSequence, isReplyPreview
+        case id, role, text, date, delivery, attachment, origin, codexTurnID, turnSequence, isReplyPreview, changeRevision
+        case codexItemID, isStreaming, turnTrace
     }
 
     init(from decoder: Decoder) throws {
@@ -74,6 +88,10 @@ struct ChatLine: Codable, Identifiable, Equatable {
         codexTurnID = try c.decodeIfPresent(String.self, forKey: .codexTurnID)
         turnSequence = try c.decodeIfPresent(Int.self, forKey: .turnSequence) ?? 0
         isReplyPreview = try c.decodeIfPresent(Bool.self, forKey: .isReplyPreview)
+        changeRevision = try c.decodeIfPresent(Int.self, forKey: .changeRevision)
+        codexItemID = try c.decodeIfPresent(String.self, forKey: .codexItemID)
+        isStreaming = try c.decodeIfPresent(Bool.self, forKey: .isStreaming)
+        turnTrace = try c.decodeIfPresent(ChatTurnTrace.self, forKey: .turnTrace)
     }
 
     static func deterministicID(threadID: String, turnID: String, sequence: Int, role: String) -> UUID {
@@ -303,7 +321,7 @@ struct TerminalEntry: Identifiable, Equatable {
 }
 
 /// Points at the first unread message, including when a single turn spans pages.
-struct ChatHistoryCursor: Codable, Equatable, Sendable {
+struct ChatHistoryCursor: Codable, Hashable, Sendable {
     static let pageSize = 20
     var batch: String?
     var turn: String
@@ -335,6 +353,7 @@ struct ChatPacket: Codable {
     var catalogNodes: [CatalogProjectNode]? = nil
     var syncedProjects: [String]? = nil
     var includeAll: Bool? = nil
+    var completeSessionCatalog: Bool?
     var afterTurnID: String? = nil
     var sinceTimestampMs: Int64? = nil
     var turnID: String? = nil
@@ -357,6 +376,25 @@ struct ChatPacket: Codable {
     var modelConfig: CodexModelConfigSummary?
     var modelID: String?
     var reasoningEffort: String?
+    var workspaceTools: Bool?
+    var configEdit: CodexConfigEdit?
+    var configRevision: Int?
+    var gitOperation: GitOperationRequest?
+    var gitResult: GitOperationResult?
+    var approval: ChatApproval?
+    var accepted: Bool?
+    var fragment: ChatPacketFragment?
+    var streamDelta: ChatStreamDeltaPayload? = nil
+    var turnTrace: ChatTurnTrace? = nil
+    var queueItems: [ChatQueuedSubmissionItem]? = nil
+    var queueAction: ChatQueueActionRequest? = nil
+    var threadSettings: ChatThreadLiveSettings? = nil
+    var slashAction: ChatSlashActionRequest? = nil
+    var sideChat: ChatSideChatReply? = nil
+    var approvalDecision: String? = nil
+    var questionAnswers: [String: String]? = nil
+    var supportsLiveStream: Bool? = nil
+    var worktreeBranch: String? = nil
 
     func splittingLongSyncLine() -> [ChatPacket] {
         guard let lines, lines.count == 1, var line = lines.first, line.text.utf8.count > 8000 else { return [self] }
@@ -382,7 +420,17 @@ struct ChatPacket: Codable {
 @MainActor final class ProjectChatClient: ObservableObject {
     @Published var status = "请选择已配对的主机"
     @Published var ready = false {
-        didSet { if !ready { resetModelRequest() } }
+        didSet {
+            guard !ready else { return }
+            if initialSyncProgress != nil {
+                stopInitialSync("与 Mac 的连接已中断，重连后请重新同步。")
+            }
+            receivedFullCatalog = false
+            receivedVoiceConfig = false
+            catalogRequest = nil
+            resetModelRequest()
+            resetWorkspaceRequests()
+        }
     }
     @Published var projects: [ChatChoice] = []
     @Published private(set) var projectGroups: [ProjectSessionGroup] = []
@@ -409,6 +457,40 @@ struct ChatPacket: Codable {
     @Published private(set) var modelConfig = CodexModelConfigSummary()
     private var supportsModelConfig: Bool?
     private var modelRequest: (id: UUID, reply: CheckedContinuation<CodexModelConfigSummary, Error>)?
+    @Published private(set) var supportsWorkspaceTools = false
+    @Published private(set) var supportsLiveStream = false
+    @Published private(set) var roomSettings: [UUID: ChatThreadLiveSettings] = [:]
+    @Published private(set) var queuedItems: [UUID: [ChatQueuedSubmissionItem]] = [:]
+    @Published var traceManualExpansion: [String: Bool] = [:]
+    @Published var activeSideChat: ChatSideChatReply?
+    @Published private(set) var approvals: [ChatApproval] = []
+    @Published private(set) var gitUpdates: [String: Int] = [:]
+    private var gitRequests: [UUID: (ChatWorkspaceScope, CheckedContinuation<GitOperationResult, Error>)] = [:]
+    private var configRevision = -1
+    private var assembler = ChatPacketAssembler()
+    var workspaceScope: ChatWorkspaceScope? {
+        guard let hostID, let project, let room else { return nil }
+        return .init(host: hostID, project: project, room: room)
+    }
+    var currentRoomSettings: ChatThreadLiveSettings? {
+        guard let room else { return nil }
+        return roomSettings[room]
+    }
+    var currentQueuedItems: [ChatQueuedSubmissionItem] {
+        guard let room else { return [] }
+        return queuedItems[room] ?? []
+    }
+    var isCurrentTurnRunning: Bool {
+        if let active = currentRoomSettings?.activeTurnID, !active.isEmpty {
+            return true
+        }
+        return lines.contains {
+            $0.isStreaming == true || ($0.role == "trace" && $0.turnTrace?.turnStatus == .running)
+        }
+    }
+    var isDesktopLockedSession: Bool {
+        currentRoomSettings?.ownerKind == "desktop"
+    }
     struct ModelRequestError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -418,6 +500,18 @@ struct ChatPacket: Codable {
     @Published private(set) var syncCandidateNodes: [CatalogProjectNode] = []
     @Published var showSyncSelectionSheet = false
     @Published private(set) var isInitialSyncSelection = false
+    @Published private(set) var initialSyncProgress: String?
+    @Published private(set) var initialSyncError: String?
+    @Published private(set) var receivedFullCatalog = false
+    private var receivedVoiceConfig = false
+    private var catalogRequest: UUID?
+    private var possiblyTruncatedProjects = Set<String>()
+    private var initialRooms: [CachedRoomSummary] = []
+    private var initialRoomIndex = 0
+    private var initialRequest: UUID?
+    private var initialTimeout: Task<Void, Never>?
+    private var initialCursors = Set<ChatHistoryCursor>()
+    var hasSavedSyncSelection: Bool { hostCache.hasSavedSyncSelection }
     private struct ThreadRequest {
         var id: UUID
         var started = Date()
@@ -448,6 +542,7 @@ struct ChatPacket: Codable {
     private var outbox: [ChatPacket] = []
     private var dialTimeout: Task<Void, Never>?
     private var lastResponse = Date()
+    private var nextCatalogRefresh = Date().addingTimeInterval(60)
     private var pending: UUID?
     private var switching = false
     var localHangup: ((UUID) -> Void)?
@@ -456,6 +551,8 @@ struct ChatPacket: Codable {
     var onFileSignal: ((String) -> Void)?
     var hostID: String? { link?.peerID ?? storageHostID }
     var localSend: ((ChatPacket) -> Void)?
+    var sendChatFiles: (([URL], String, ChatWorkspaceScope) async throws -> Void)?
+    var openChatAttachment: ((UUID, ChatWorkspaceScope) async throws -> Void)?
 
     var hasCompletedInitialSync: Bool { hostCache.hasCompletedInitialSync }
     var syncedProjectIDs: Set<String> { hostCache.syncedProjectIDs }
@@ -474,16 +571,28 @@ struct ChatPacket: Codable {
         flushPendingRoomPersist()
         localSend = send
         if storageHostID != hostID {
+            resetWorkspaceRequests()
+            resetModelRequest()
             storageHostID = hostID
             supportsTerminalWindows = false
             loadLocalHost(hostID)
         }
         ready = true
         status = "已连接"
+        retry?.cancel()
+        retry = Task { [weak self] in
+            while !Task.isCancelled {
+                let interval = self?.supportsLiveStream == true ? 25 : 10
+                do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+                guard let self, localSend != nil, ready else { return }
+                pingVisibleRoom()
+            }
+        }
     }
 
     func activateLocalStorage(hostID: String) {
         flushPendingRoomPersist()
+        if storageHostID != hostID { resetWorkspaceRequests() }
         storageHostID = hostID
         loadLocalHost(hostID)
     }
@@ -510,19 +619,30 @@ struct ChatPacket: Codable {
         let transport = RelayTransport(credentials: credentials, endpoint: "chat")
         let session = RelaySession(transport: transport, peerID: nextHostID, peerEndpoint: "desktop", peerKey: key, pairingToken: credentials.pairingSecret)
         link = session
-        transport.onState = { [weak self] in self?.status = $0 }
-        transport.onPermanentError = { [weak self] in self?.notice = $0 }
+        transport.onState = { [weak self, weak session] value in
+            guard let self, let session, link === session else { return }
+            status = value
+        }
+        transport.onPermanentError = { [weak self, weak session] value in
+            guard let self, let session, link === session else { return }
+            notice = value
+        }
         transport.onReady = { [weak session] in session?.begin() }
         transport.onDisconnect = { [weak self, weak session] in
-            session?.reset(); self?.ready = false; self?.pending = nil; self?.switching = false
+            guard let self, let session, link === session else { return }
+            session.reset(); ready = false; pending = nil; switching = false
         }
         transport.onMessage = { [weak self, weak session] packet in
+            guard let self, let session, link === session else { return }
             if packet.type == "offline" || packet.type == "chatPeerOffline" {
-                self?.ready = false; self?.status = "主机离线"; session?.reset()
+                ready = false; status = "主机离线"; session.reset()
             }
-            else { session?.receive(packet) }
+            else { session.receive(packet) }
         }
-        session.onError = { [weak self] reason in self?.status = reason; self?.ready = false }
+        session.onError = { [weak self, weak session] reason in
+            guard let self, let session, link === session else { return }
+            status = reason; ready = false
+        }
         session.onReady = { [weak self, weak session] in
             guard let self, let session, self.link === session else { return }
             threadSyncRequests.removeAll()
@@ -534,7 +654,7 @@ struct ChatPacket: Codable {
             }
             for p in outbox { send(p) }
             if let callID { send(ChatPacket(kind: "callStatus", call: callID)) }
-            send(ChatPacket(kind: "catalog", terminalIDs: terminalWindows.filter { $0.hostID == nextHostID }.map(\.id)))
+            send(ChatPacket(kind: "catalog", terminalIDs: terminalWindows.filter { $0.hostID == nextHostID }.map(\.id), workspaceTools: true))
             didConnect?()
             requestSyncCatalog(includeAll: !hostCache.hasCompletedInitialSync)
             if !historyViews.isEmpty, let currentRoom = room {
@@ -548,25 +668,28 @@ struct ChatPacket: Codable {
         transport.start()
         retry = Task { [weak self, weak session] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                let live = self?.supportsLiveStream == true
+                do { try await Task.sleep(for: .seconds(live ? 25 : 10)) } catch { return }
                 guard let self else { return }
-                if ready, Date().timeIntervalSince(lastResponse) > 25 { session?.reset(); ready = false; status = "正在重新连接主机" }
+                let timeout: TimeInterval = supportsLiveStream ? 65 : 25
+                if ready, Date().timeIntervalSince(lastResponse) > timeout { session?.reset(); ready = false; status = "正在重新连接主机" }
                 if ready {
-                    let visibleRoom = historyViews.isEmpty ? nil : room
-                    let currentCached = visibleRoom.flatMap { self.cachedRoom($0) }
-                    send(ChatPacket(
-                        kind: "ping",
-                        room: visibleRoom,
-                        project: currentCached?.project,
-                        thread: currentCached?.thread,
-                        remoteUpdatedAtMs: currentCached?.remoteUpdatedAtMs
-                    ))
+                    pingVisibleRoom()
                 } else {
                     session?.begin()
                 }
             }
         }
     }
+    private func pingVisibleRoom() {
+        let visible = historyViews.isEmpty ? nil : room
+        let cached = visible.flatMap { cachedRoom($0) }
+        send(ChatPacket(kind: "ping", room: visible, project: cached?.project, thread: cached?.thread, remoteUpdatedAtMs: cached?.remoteUpdatedAtMs))
+        if !supportsLiveStream, supportsWorkspaceTools, hostCache.hasCompletedInitialSync, !syncedProjectIDs.isEmpty, Date() >= nextCatalogRefresh {
+            requestSyncCatalog()
+        }
+    }
+
     func send(_ p: ChatPacket) {
         if ready, let localSend { localSend(p); return }
         guard ready, let data = try? JSONEncoder().encode(p) else { return }
@@ -578,11 +701,200 @@ struct ChatPacket: Codable {
         modelRequest = nil
     }
 
-    func requestModelConfig(model: String? = nil, effort: String? = nil) async throws -> CodexModelConfigSummary {
+    private func resetWorkspaceRequests() {
+        supportsWorkspaceTools = false
+        supportsLiveStream = false
+        roomSettings = [:]
+        queuedItems = [:]
+        activeSideChat = nil
+        approvals = []
+        gitUpdates = [:]
+        configRevision = -1
+        assembler = ChatPacketAssembler()
+        let pending = gitRequests
+        gitRequests.removeAll()
+        for (_, reply) in pending.values { reply.resume(throwing: ModelRequestError(message: "主机连接已断开，请重连后刷新 Git 状态。")) }
+    }
+
+    func requestGit(_ operation: GitOperationRequest, in scope: ChatWorkspaceScope) async throws -> GitOperationResult {
+        guard ready, workspaceScope == scope else { throw ModelRequestError(message: "请连接此聊天室的 Mac 主机。") }
+        guard supportsWorkspaceTools else { throw ModelRequestError(message: "请更新 Mac 上的 ForConnect Host 以使用 Git 面板。") }
+        let packet = ChatPacket(kind: "gitOperation", room: scope.room, project: scope.project, gitOperation: operation)
+        return try await withCheckedThrowingContinuation { reply in
+            gitRequests[packet.request] = (scope, reply)
+            send(packet)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                self?.gitRequests.removeValue(forKey: packet.request)?.1.resume(throwing: ModelRequestError(message: "尚未收到 Git 结果，请刷新状态后再操作。"))
+            }
+        }
+    }
+
+    func answerApproval(_ prompt: ChatApproval, accepted: Bool) {
+        answerApproval(prompt, decision: accepted ? "accept" : "decline", accepted: accepted, answers: nil)
+    }
+
+    func answerApproval(
+        _ prompt: ChatApproval,
+        decision: String? = nil,
+        accepted: Bool? = nil,
+        answers: [String: String]? = nil
+    ) {
+        guard ready, approvals.contains(where: { $0.id == prompt.id }) else { return }
+        let resolvedAccepted = accepted ?? (decision == "accept" || decision == "acceptForSession" || answers != nil)
+        approvals.removeAll { $0.id == prompt.id }
+        send(
+            ChatPacket(
+                kind: "approvalAnswer",
+                request: prompt.id,
+                room: prompt.room ?? room,
+                accepted: resolvedAccepted,
+                approvalDecision: decision,
+                questionAnswers: answers
+            )
+        )
+    }
+
+    func toggleTraceExpansion(turnID: String, trace: ChatTurnTrace) {
+        let current = traceManualExpansion[turnID] ?? !trace.collapsedByDefault
+        traceManualExpansion[turnID] = !current
+    }
+
+    func steerTurn(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 16_000, let room, ready else { return }
+        flushPendingRoomPersist()
+        let messageID = UUID()
+        let line = ChatLine(
+            id: messageID,
+            role: "user",
+            text: trimmed,
+            date: Date(),
+            delivery: localSend != nil ? .delivered : .sending,
+            origin: .client,
+            codexTurnID: currentRoomSettings?.activeTurnID
+        )
+        appendLines([line], to: room, project: project, thread: thread, title: nil)
+        updateDraft("", immediate: true)
+        send(
+            ChatPacket(
+                kind: "steerTurn",
+                request: messageID,
+                room: room,
+                project: project,
+                text: trimmed,
+                thread: thread,
+                turnID: currentRoomSettings?.activeTurnID,
+                clientMessageID: messageID
+            )
+        )
+    }
+
+    func interruptTurn() {
+        guard let room, ready else { return }
+        send(
+            ChatPacket(
+                kind: "interruptTurn",
+                room: room,
+                project: project,
+                thread: thread,
+                turnID: currentRoomSettings?.activeTurnID
+            )
+        )
+    }
+
+    func performQueueAction(_ action: ChatQueueActionRequest) {
+        guard let room, ready else { return }
+        send(
+            ChatPacket(
+                kind: "queueAction",
+                room: room,
+                project: project,
+                thread: thread,
+                queueAction: action
+            )
+        )
+    }
+
+    func performSlashAction(_ action: ChatSlashActionRequest, targetRoom: UUID? = nil, targetProject: String? = nil) {
+        let resolvedRoom = targetRoom ?? room ?? ensureDefaultRoomIfNeeded()
+        guard let resolvedRoom, ready else {
+            notice = "请先连接 Mac 主机并选择项目"
+            return
+        }
+        let resolvedProject = targetProject ?? project ?? cachedRoom(resolvedRoom)?.project
+        let resolvedThread = cachedRoom(resolvedRoom)?.thread ?? thread
+        if action.command == .side, let question = action.argument, !question.isEmpty {
+            activeSideChat = ChatSideChatReply(
+                parentThreadID: resolvedThread ?? "",
+                sideThreadID: "",
+                question: question,
+                answer: "",
+                trace: nil,
+                isStreaming: true
+            )
+        }
+        send(
+            ChatPacket(
+                kind: "slashAction",
+                room: resolvedRoom,
+                project: resolvedProject,
+                thread: resolvedThread,
+                slashAction: action
+            )
+        )
+    }
+
+    func updateThreadSettings(_ edit: CodexConfigEdit) {
+        guard let room, ready else { return }
+        var scoped = edit
+        scoped.threadScoped = true
+        send(
+            ChatPacket(
+                kind: "modelConfigSet",
+                room: room,
+                project: project,
+                thread: thread,
+                configEdit: scoped
+            )
+        )
+    }
+
+    func openNewWorktreeRoom(project projectID: String, branch: String? = nil) {
+        if hostCache.hasCompletedInitialSync && !hostCache.syncedProjectIDs.contains(projectID) {
+            hostCache.syncedProjectIDs.insert(projectID)
+            persistHostCache()
+        }
+        let newID = UUID()
+        let baseName = projects.first(where: { $0.id == projectID })?.name ?? "新会话"
+        let suffix = (branch?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Worktree"
+        let created = CachedChatRoom(
+            id: newID,
+            project: projectID,
+            title: "\(baseName) · \(suffix)",
+            thread: nil,
+            lines: [],
+            updatedAt: Date()
+        )
+        switching = false
+        pending = nil
+        saveRoom(created)
+        activateRoom(created)
+        if ready {
+            send(ChatPacket(kind: "open", room: newID, project: projectID, worktreeBranch: branch ?? ""))
+        }
+    }
+
+    func requestModelConfig(model: String? = nil, effort: String? = nil, edit: CodexConfigEdit? = nil) async throws -> CodexModelConfigSummary {
         guard ready else { throw ModelRequestError(message: "请先连接 Mac 主机。") }
         guard supportsModelConfig != false else { throw ModelRequestError(message: "请更新 Mac 上的 ForConnection Host。") }
         guard modelRequest == nil else { throw ModelRequestError(message: "正在等待 Mac 确认，请稍后重试。") }
-        let packet = ChatPacket(kind: model == nil ? "modelConfigRead" : "modelConfigSet", modelID: model, reasoningEffort: effort)
+        if edit != nil && !supportsWorkspaceTools { throw ModelRequestError(message: "请更新 Mac 上的 ForConnect Host。") }
+        let packet = ChatPacket(kind: model == nil && edit == nil ? "modelConfigRead" : "modelConfigSet",
+                                room: edit?.threadScoped == true ? room : nil,
+                                project: edit?.threadScoped == true ? project : nil,
+                                thread: edit?.threadScoped == true ? thread : nil,
+                                modelID: model, reasoningEffort: effort, configEdit: edit)
         return try await withCheckedThrowingContinuation { reply in
             modelRequest = (packet.request, reply)
             send(packet)
@@ -611,8 +923,16 @@ struct ChatPacket: Codable {
 
     func requestSyncCatalog(includeAll: Bool = false) {
         guard ready else { return }
+        nextCatalogRefresh = Date().addingTimeInterval(60)
         if includeAll || !hostCache.hasCompletedInitialSync {
-            send(ChatPacket(kind: "syncCatalog", includeAll: true))
+            let packet = ChatPacket(kind: "syncCatalog", includeAll: true)
+            catalogRequest = packet.request
+            send(packet)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(45))
+                guard let self, catalogRequest == packet.request, !hasCompletedInitialSync, ready else { return }
+                receive(ChatPacket(kind: "error", request: packet.request, text: "获取项目目录超时，请重新获取。"))
+            }
         } else {
             send(ChatPacket(kind: "syncCatalog", syncedProjects: Array(hostCache.syncedProjectIDs), includeAll: false))
         }
@@ -625,12 +945,25 @@ struct ChatPacket: Codable {
         }
         showSyncSelectionSheet = true
         if ready {
-            send(ChatPacket(kind: "syncCatalog", includeAll: true))
+            requestSyncCatalog(includeAll: true)
         }
     }
 
     func applySyncSelection(projectIDs: Set<String>, excludedThreadIDs: Set<String>) {
-        hostCache.hasCompletedInitialSync = true
+        guard initialSyncProgress == nil else { return }
+        let initial = !hostCache.hasCompletedInitialSync
+        if initial {
+            guard ready, receivedFullCatalog,
+                  projectIDs.isSubset(of: Set(syncCandidateNodes.map(\.projectID))) else {
+                initialSyncError = "请连接 Mac 并重新读取完整目录。"
+                return
+            }
+            guard possiblyTruncatedProjects.isDisjoint(with: projectIDs) else {
+                initialSyncError = "当前 Host 最多返回每个项目的 50 个会话。请更新 Mac 上的 Host 后重新获取目录。"
+                return
+            }
+        }
+        hostCache.hasSavedSyncSelection = true
         hostCache.syncedProjectIDs = projectIDs
         hostCache.excludedThreadIDs = excludedThreadIDs
         hostCache.pinnedProjectIDs.formIntersection(projectIDs)
@@ -668,6 +1001,23 @@ struct ChatPacket: Codable {
 
         let sourceNodes = syncCandidateNodes.isEmpty ? hostCache.catalogNodes : syncCandidateNodes
         reconcileCatalogNodes(sourceNodes, isFullCatalog: true)
+        if initial {
+            initialRooms = hostCache.catalogNodes.flatMap { node in
+                node.sessions.compactMap { session in
+                    hostCache.rooms.first { $0.project == node.projectID && $0.thread == session.threadID }
+                }
+            }
+            initialRoomIndex = 0
+            initialSyncError = nil
+            isInitialSyncSelection = true
+            showSyncSelectionSheet = true
+            persistHostCache()
+            initialSyncProgress = "正在同步主机配置…"
+            let packet = ChatPacket(kind: "modelConfigRead")
+            watchInitialRequest(packet.request)
+            send(packet)
+            return
+        }
         showSyncSelectionSheet = false
         isInitialSyncSelection = false
         persistHostCache()
@@ -675,6 +1025,61 @@ struct ChatPacket: Codable {
         if ready {
             requestSyncCatalog(includeAll: false)
         }
+    }
+
+    private func watchInitialRequest(_ id: UUID) {
+        initialRequest = id
+        initialTimeout?.cancel()
+        initialTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            guard let self, initialRequest == id else { return }
+            stopInitialSync("等待 Mac 返回数据超时，请检查连接后重试。")
+        }
+    }
+
+    private func stopInitialSync(_ error: String?) {
+        initialTimeout?.cancel()
+        if let thread = initialRooms.dropFirst(initialRoomIndex).first?.thread,
+           let request = threadSyncRequests[thread], request.id == initialRequest {
+            threadSyncRequests.removeValue(forKey: thread)
+            partialSyncText.removeValue(forKey: thread)
+        }
+        initialRequest = nil
+        initialCursors.removeAll()
+        initialRooms.removeAll()
+        initialRoomIndex = 0
+        initialSyncProgress = nil
+        initialSyncError = error
+    }
+
+    private func advanceInitialSync(before cursor: ChatHistoryCursor? = nil) {
+        guard initialSyncProgress != nil, let storageHostID else { return }
+        guard initialRoomIndex < initialRooms.count else {
+            var completed = hostCache
+            completed.hasCompletedInitialSync = true
+            do { try store.save(completed, host: storageHostID) }
+            catch { stopInitialSync("同步索引保存失败，请检查可用空间后重试。"); return }
+            hostCache = completed
+            stopInitialSync(nil)
+            isInitialSyncSelection = false
+            showSyncSelectionSheet = false
+            refreshPublishedRooms()
+            return
+        }
+        let item = initialRooms[initialRoomIndex]
+        guard let thread = item.thread, let project = item.project else {
+            stopInitialSync("会话目录不完整，请重新获取。"); return
+        }
+        if let cursor, !initialCursors.insert(cursor).inserted {
+            stopInitialSync("Mac 返回了重复的历史分页，请重试。"); return
+        }
+        initialSyncProgress = "正在同步会话 \(initialRoomIndex + 1)/\(initialRooms.count) · \(item.title)"
+        let packet = ChatPacket(kind: "syncThread", room: item.id, project: project, thread: thread,
+                                supportsSyncTextParts: true, pagedHistory: true, historyCursor: cursor)
+        threadSyncRequests[thread] = ThreadRequest(id: packet.request, room: item.id, older: cursor != nil)
+        partialSyncText.removeValue(forKey: thread)
+        watchInitialRequest(packet.request)
+        send(packet)
     }
 
     func unsyncProject(_ projectID: String) {
@@ -746,6 +1151,7 @@ struct ChatPacket: Codable {
     }
 
     private func requestHistory(_ target: CachedChatRoom, project: String, thread: String, before cursor: ChatHistoryCursor?) {
+        guard initialSyncProgress == nil else { return }
         if let pending = threadSyncRequests[thread], Date().timeIntervalSince(pending.started) < 20 {
             if cursor != nil && !pending.older { deferredOlderRoom = target.id }
             return
@@ -954,9 +1360,16 @@ struct ChatPacket: Codable {
         if postedTexts.count > 32, let oldest = postedTexts.keys.first(where: { $0 != messageID }) { postedTexts.removeValue(forKey: oldest) }
         send(packet)
     }
-    func saveAttachmentCopies(_ urls: [URL]) -> [String] {
-        guard let storageHostID else { return [] }
-        return urls.compactMap { try? store.saveAttachmentCopy(from: $0, host: storageHostID) }
+    func cacheAttachment(_ urls: [URL], message: UUID, in scope: ChatWorkspaceScope) async {
+        guard hostID == scope.host, cachedRoom(scope.room)?.project == scope.project else { return }
+        let copies = await Task.detached(priority: .utility) { [store] in
+            urls.compactMap { try? store.saveAttachmentCopy(from: $0, host: scope.host) }
+        }.value
+        guard hostID == scope.host, !copies.isEmpty, var target = cachedRoom(scope.room), target.project == scope.project,
+              let index = target.lines.firstIndex(where: { $0.attachment != nil && ($0.id == message || $0.attachment?.transferID == message) }) else { return }
+        target.lines[index].attachment?.localFiles = copies
+        saveRoom(target)
+        if room == target.id { publishHistory(target) }
     }
     func attachmentFileURL(_ relativeName: String) -> URL? {
         guard let storageHostID else { return nil }
@@ -1247,25 +1660,87 @@ struct ChatPacket: Codable {
         case "pong":
             if !historyViews.isEmpty, let currentRoom = room, let threadID = cachedRoom(currentRoom)?.thread,
                p.room == nil || p.room == currentRoom, p.thread == nil || p.thread == threadID,
-               p.hasThreadUpdate == true || Date() >= (threadRefreshAfter[threadID] ?? .distantPast) {
+               p.hasThreadUpdate == true || (!supportsLiveStream && Date() >= (threadRefreshAfter[threadID] ?? .distantPast)) {
                 requestSyncThreadIfNeeded(for: currentRoom, force: true)
                 if p.hasThreadUpdate == true, p.remoteUpdatedAtMs == nil ||
                     (p.remoteUpdatedAtMs ?? 0) > (hostCache.rooms.first { $0.id == currentRoom }?.remoteUpdatedAtMs ?? 0) {
                     requestSyncCatalog(includeAll: false)
                 }
             }
+        case "workspacePart":
+            if let packet = assembler.accept(p) { receive(packet) }
+        case "approvalRequest":
+            if let prompt = p.approval, prompt.room != nil, !approvals.contains(where: { $0.id == prompt.id }) {
+                approvals.append(prompt)
+            }
+        case "approvalClosed":
+            approvals.removeAll { $0.id == p.request }
+        case "streamDelta":
+            applyStreamDelta(p)
+        case "traceUpdated":
+            applyTraceUpdate(p)
+        case "turnStateChanged":
+            applyTurnStateChange(p)
+        case "queueUpdated":
+            if let targetID = resolveTargetRoomID(for: p) {
+                queuedItems[targetID] = p.queueItems ?? []
+            }
+        case "threadSettingsChanged":
+            if let targetID = resolveTargetRoomID(for: p), let settings = p.threadSettings {
+                roomSettings[targetID] = settings
+            }
+        case "threadForked":
+            applyThreadForked(p)
+        case "sideChatReply":
+            if let reply = p.sideChat {
+                activeSideChat = reply
+            }
+        case "turnChanges":
+            guard let id = p.room, let target = cachedRoom(id), let thread = p.thread, target.project == p.project,
+                  target.thread == nil || target.thread == thread,
+                  let line = p.lines?.first, line.role == "changes", let turn = line.codexTurnID,
+                  line.id == ChatLine.deterministicID(threadID: thread, turnID: turn, sequence: 0, role: "changes") else { return }
+            appendLines([line], to: id, project: p.project, thread: p.thread, title: nil)
+        case "threadUpdated":
+            if let id = p.room, room == id, !historyViews.isEmpty, p.project == project, p.thread == thread {
+                requestSyncThreadIfNeeded(for: id, force: true)
+            }
+        case "catalogChanged":
+            guard let key = p.project else { return }
+            if historyProject == key || dialThreadsProject == key { send(ChatPacket(kind: "threads", project: key)) }
+            if hostCache.hasCompletedInitialSync, syncedProjectIDs.contains(key) { requestSyncCatalog() }
+        case "gitChanged":
+            if let key = p.project { gitUpdates[key, default: 0] &+= 1 }
+        case "gitResult":
+            guard let (scope, reply) = gitRequests.removeValue(forKey: p.request) else { return }
+            guard scope == workspaceScope, p.project == scope.project, p.room == scope.room, let result = p.gitResult else {
+                reply.resume(throwing: ModelRequestError(message: "聊天室已切换，请重新打开 Git 面板。"))
+                return
+            }
+            if let error = result.error { reply.resume(throwing: ModelRequestError(message: error)) }
+            else { reply.resume(returning: result) }
+        case "modelConfigChanged":
+            if let config = p.modelConfig, let revision = p.configRevision { applyConfig(config, revision: revision) }
         case "modelConfigResult":
+            if p.request == initialRequest {
+                guard let config = p.modelConfig, p.voiceConfig != nil || receivedVoiceConfig else {
+                    stopInitialSync(p.text ?? "主机配置不完整，请重试。"); return
+                }
+                if let voice = p.voiceConfig { voiceConfig = voice; hostCache.voiceConfig = voice }
+                applyConfig(config, revision: p.configRevision)
+                advanceInitialSync()
+                return
+            }
             guard let pending = modelRequest, pending.id == p.request else { return }
             modelRequest = nil
             if let config = p.modelConfig {
-                modelConfig = config
-                hostCache.modelConfig = config
-                persistHostCache()
-                pending.reply.resume(returning: config)
+                applyConfig(config, revision: p.configRevision)
+                pending.reply.resume(returning: modelConfig)
             } else {
                 pending.reply.resume(throwing: ModelRequestError(message: p.text ?? "Mac 未能确认模型配置。"))
             }
         case "voiceConfig":
+            if p.voiceConfig != nil { receivedVoiceConfig = true }
             if let config = p.voiceConfig, config != voiceConfig {
                 voiceConfig = config
                 hostCache.voiceConfig = config
@@ -1306,7 +1781,9 @@ struct ChatPacket: Codable {
             if dialThreadsProject == p.project { dialThreads = p.choices ?? [] }
         case "catalog":
             supportsModelConfig = p.supportsModelConfig == true
+            supportsWorkspaceTools = p.workspaceTools == true
             supportsTerminalWindows = p.supportsTerminalWindows == true
+            supportsLiveStream = p.supportsLiveStream == true
             if let hostID, let pending = pendingTerminalCloses[hostID] {
                 for id in pending { send(ChatPacket(kind: "shellClose", terminalID: id)) }
                 if !supportsTerminalWindows { pendingTerminalCloses.removeValue(forKey: hostID) }
@@ -1327,6 +1804,10 @@ struct ChatPacket: Codable {
                 hostCache.projects = projects
             }
             if isFull {
+                catalogRequest = nil
+                receivedFullCatalog = p.catalogNodes != nil
+                possiblyTruncatedProjects = p.completeSessionCatalog == true ? [] : Set(nodes.filter { $0.sessions.count >= 50 }.map(\.projectID))
+                if initialSyncProgress == nil { initialSyncError = nil }
                 syncCandidateNodes = nodes
                 if !hostCache.hasCompletedInitialSync {
                     isInitialSyncSelection = true
@@ -1340,6 +1821,15 @@ struct ChatPacket: Codable {
             refreshPublishedRooms()
         case "threadDelta":
             var p = p
+            let initialPage = initialRequest != nil && p.syncRequestID == initialRequest
+            if initialPage {
+                guard p.pagedHistory == true, let id = p.syncRequestID,
+                      initialRooms.indices.contains(initialRoomIndex),
+                      initialRooms[initialRoomIndex].id == p.room, initialRooms[initialRoomIndex].thread == p.thread else {
+                    stopInitialSync("主机未返回完整分页，请更新 Host 后重试。"); return
+                }
+                watchInitialRequest(id)
+            }
             var older = false
             if let tid = p.thread {
                 if let request = threadSyncRequests[tid] {
@@ -1384,7 +1874,10 @@ struct ChatPacket: Codable {
                     threadSyncRequests.removeValue(forKey: tid)
                     // Active turns are reread on the next heartbeat. Recheck idle rooms
                     // occasionally even if a catalog timestamp did not advance.
-                    if !older { threadRefreshAfter[tid] = p.needsTurnRefresh == true ? .distantPast : Date().addingTimeInterval(60) }
+                    if !older {
+                        let idleInterval: TimeInterval = supportsLiveStream ? 600 : 60
+                        threadRefreshAfter[tid] = p.needsTurnRefresh == true ? .distantPast : Date().addingTimeInterval(idleInterval)
+                    }
                 }
             }
             let resolvedRoomID: UUID? = p.room ?? p.thread.flatMap { tid in
@@ -1392,6 +1885,16 @@ struct ChatPacket: Codable {
             }
             guard let targetID = resolvedRoomID else { return }
             mergeThreadDelta(p, into: targetID, older: older)
+            if initialPage, p.hasMoreHistory != true {
+                guard unsavedBaselines[targetID] == nil else { stopInitialSync("历史记录写入失败，请检查可用空间后重试。"); return }
+                if room != targetID { loadedRooms.removeValue(forKey: targetID) }
+                if p.historyCursor == nil {
+                    initialRoomIndex += 1
+                    initialCursors.removeAll()
+                }
+                advanceInitialSync(before: p.historyCursor)
+                return
+            }
             if deferredOlderRoom == targetID && p.hasMoreHistory != true {
                 deferredOlderRoom = nil
                 if room == targetID { loadOlderHistory() }
@@ -1402,6 +1905,8 @@ struct ChatPacket: Codable {
             let matchesCurrent = p.room != nil && p.room == room
             guard matchesPending || matchesCall || matchesCurrent, let targetID = p.room else { return }
             if matchesPending { pending = nil; switching = false }
+            if let settings = p.threadSettings { roomSettings[targetID] = settings }
+            if let queue = p.queueItems { queuedItems[targetID] = queue }
             var target = cachedRoom(targetID) ?? CachedChatRoom(
                 id: targetID,
                 project: p.project,
@@ -1428,6 +1933,8 @@ struct ChatPacket: Codable {
         case "thread":
             guard let targetID = p.room else { return }
             send(ChatPacket(kind: "lineAck", request: p.request, room: targetID))
+            if let settings = p.threadSettings { roomSettings[targetID] = settings }
+            if let queue = p.queueItems { queuedItems[targetID] = queue }
             var target = cachedRoom(targetID) ?? CachedChatRoom(
                 id: targetID,
                 project: p.project,
@@ -1454,6 +1961,17 @@ struct ChatPacket: Codable {
             appendLines(batch, to: targetID, project: p.project, thread: p.thread, title: nonEmptyTitle(p.text), clientTurnID: p.turnID)
             send(ChatPacket(kind: "lineAck", request: p.request, room: targetID))
         case "error":
+            if p.request == catalogRequest && !hostCache.hasCompletedInitialSync {
+                catalogRequest = nil
+                receivedFullCatalog = false
+                isInitialSyncSelection = true
+                showSyncSelectionSheet = true
+                initialSyncError = p.text ?? "获取 Mac 会话目录失败，请重试。"
+                return
+            }
+            if p.request == initialRequest || (initialRequest != nil && p.syncRequestID == initialRequest) {
+                stopInitialSync(p.text ?? "读取会话失败，请重试。"); return
+            }
             if let tid = p.thread {
                 if let id = p.syncRequestID, threadSyncRequests[tid]?.id != id { return }
                 threadSyncRequests.removeValue(forKey: tid)
@@ -1480,6 +1998,10 @@ struct ChatPacket: Codable {
     // MARK: Local persistence
 
     private func loadLocalHost(_ hostID: String) {
+        stopInitialSync(nil)
+        catalogRequest = nil
+        receivedFullCatalog = false
+        receivedVoiceConfig = false
         loadedRooms.removeAll()
         unsavedBaselines.removeAll()
         threadSyncRequests.removeAll()
@@ -1576,13 +2098,68 @@ struct ChatPacket: Codable {
         let firstDate = target.lines.first?.date
         let lastDate = target.lines.last?.date
         var needsSort = false
-        for var line in batch where existingIDs.insert(line.id).inserted {
+        for var line in batch {
+            if !existingIDs.insert(line.id).inserted {
+                if var attachment = line.attachment, attachment.transferID != nil,
+                   let index = target.lines.firstIndex(where: { $0.id == line.id }) {
+                    attachment.localFiles = target.lines[index].attachment?.localFiles
+                    if target.lines[index].attachment != attachment {
+                        target.lines[index].attachment = attachment
+                        metadataChanged = true
+                    }
+                }
+                if line.role == "changes", let index = target.lines.firstIndex(where: { $0.id == line.id }),
+                   (line.changeRevision ?? 0) >= (target.lines[index].changeRevision ?? 0),
+                   target.lines[index].changeRevision != line.changeRevision || target.lines[index].text != line.text {
+                    target.lines[index].text = line.text
+                    target.lines[index].changeRevision = line.changeRevision
+                    metadataChanged = true
+                }
+                if line.role == "trace", let incomingTrace = line.turnTrace,
+                   let index = target.lines.firstIndex(where: { $0.id == line.id }) {
+                    var merged = incomingTrace
+                    if target.lines[index].turnTrace?.hasFinalAnswer == true { merged.hasFinalAnswer = true }
+                    if target.lines[index].turnTrace != merged {
+                        target.lines[index].turnTrace = merged
+                        target.lines[index].text = merged.summaryTitle
+                        metadataChanged = true
+                    }
+                }
+                if line.role == "assistant", let index = target.lines.firstIndex(where: { $0.id == line.id }) {
+                    if target.lines[index].text != line.text || target.lines[index].isStreaming != line.isStreaming {
+                        target.lines[index].text = line.text
+                        target.lines[index].isStreaming = line.isStreaming
+                        metadataChanged = true
+                    }
+                }
+                continue
+            }
             // A reconnect may redeliver an acknowledged line outside the loaded page.
             if target.hasOlderLocalLines, let firstDate, line.date <= firstDate, let storageHostID,
                (try? store.containsLine(line.id, room: targetID, host: storageHostID)) == true { continue }
 
+            if line.role == "progress", let tid = line.codexTurnID,
+               target.lines.contains(where: { $0.codexTurnID == tid && $0.role == "trace" }) { continue }
             if line.isReplyPreview == true, let tid = line.codexTurnID,
                target.lines.contains(where: { $0.codexTurnID == tid && $0.role == "assistant" && $0.isReplyPreview != true }) { continue }
+            if line.role == "assistant", line.isReplyPreview != true, let tid = line.codexTurnID {
+                if let traceIdx = target.lines.firstIndex(where: { $0.codexTurnID == tid && $0.role == "trace" }),
+                   target.lines[traceIdx].turnTrace?.hasFinalAnswer != true {
+                    target.lines[traceIdx].turnTrace?.hasFinalAnswer = true
+                    target.lines[traceIdx].text = target.lines[traceIdx].turnTrace?.summaryTitle ?? target.lines[traceIdx].text
+                    metadataChanged = true
+                }
+                if let streamingIdx = target.lines.firstIndex(where: {
+                    $0.codexTurnID == tid && $0.role == "assistant" &&
+                    ($0.isStreaming == true || ($0.codexItemID != nil && $0.codexItemID == line.codexItemID))
+                }) {
+                    target.lines[streamingIdx].text = line.text
+                    target.lines[streamingIdx].isStreaming = line.isStreaming ?? false
+                    if let itemID = line.codexItemID { target.lines[streamingIdx].codexItemID = itemID }
+                    metadataChanged = true
+                    continue
+                }
+            }
             if let clientTurnID, !clientTurnID.isEmpty, line.codexTurnID == nil, line.origin != .localOnly {
                 line.codexTurnID = clientTurnID
             }
@@ -1591,7 +2168,9 @@ struct ChatPacket: Codable {
             target.lines.append(line)
             added += 1
         }
-        if needsSort { target.lines.sort { $0.date < $1.date } }
+        if needsSort || batch.contains(where: { $0.role == "trace" || $0.codexTurnID != nil }) {
+            sortTimelineLines(&target.lines)
+        }
         if let project, target.project != project { target.project = project; metadataChanged = true }
         if let thread, !thread.isEmpty, target.thread != thread { target.thread = thread; metadataChanged = true }
         if let title, target.title != title { target.title = title; metadataChanged = true }
@@ -1665,25 +2244,50 @@ struct ChatPacket: Codable {
             }
 
             let resolvedOrigin: MessageOrigin = isClientTurn ? .client : .host
+            let turnHasTrace = turnLines.contains(where: { $0.role == "trace" }) ||
+                target.lines.contains(where: { $0.codexTurnID == tid && $0.role == "trace" })
+            if turnHasTrace {
+                target.lines.removeAll { $0.codexTurnID == tid && $0.role == "progress" }
+            }
             if turnLines.contains(where: { $0.role == "assistant" }) {
                 target.lines.removeAll { $0.codexTurnID == tid && $0.isReplyPreview == true }
+                if let traceIdx = target.lines.firstIndex(where: { $0.codexTurnID == tid && $0.role == "trace" }) {
+                    target.lines[traceIdx].turnTrace?.hasFinalAnswer = true
+                    target.lines[traceIdx].text = target.lines[traceIdx].turnTrace?.summaryTitle ?? target.lines[traceIdx].text
+                }
             }
             for var remoteLine in turnLines {
+                if remoteLine.role == "progress" && turnHasTrace { continue }
                 remoteLine.origin = resolvedOrigin
-                let existing = target.lines.firstIndex(where: { $0.id == remoteLine.id })
+                let existing = target.lines.firstIndex(where: {
+                    $0.id == remoteLine.id ||
+                    (remoteLine.codexItemID != nil && $0.codexItemID == remoteLine.codexItemID && $0.role == remoteLine.role)
+                })
                 if let index = existing ?? target.lines.firstIndex(where: {
                     $0.codexTurnID == tid &&
                     $0.role == remoteLine.role &&
-                    $0.turnSequence == remoteLine.turnSequence
+                    ($0.turnSequence == remoteLine.turnSequence || ($0.role == "assistant" && $0.isStreaming == true) || $0.role == "trace")
                 }) {
                     target.lines[index].codexTurnID = tid
                     target.lines[index].date = remoteLine.date
                     if resolvedOrigin == .client { target.lines[index].origin = .client }
-                    if let attachment = remoteLine.attachment, target.lines[index].attachment == nil {
+                    if var attachment = remoteLine.attachment, target.lines[index].attachment == nil || attachment.transferID != nil {
+                        attachment.localFiles = target.lines[index].attachment?.localFiles
                         target.lines[index].attachment = attachment
                     }
-                    if remoteLine.role == "assistant" || remoteLine.role == "progress" {
+                    if remoteLine.role == "changes", (remoteLine.changeRevision ?? 0) >= (target.lines[index].changeRevision ?? 0) {
                         target.lines[index].text = remoteLine.text
+                        target.lines[index].changeRevision = remoteLine.changeRevision
+                    } else if remoteLine.role == "trace", var incomingTrace = remoteLine.turnTrace {
+                        if target.lines[index].turnTrace?.hasFinalAnswer == true ||
+                            turnLines.contains(where: { $0.role == "assistant" && !$0.text.isEmpty }) {
+                            incomingTrace.hasFinalAnswer = true
+                        }
+                        target.lines[index].turnTrace = incomingTrace
+                        target.lines[index].text = incomingTrace.summaryTitle
+                    } else if ["assistant", "progress"].contains(remoteLine.role) {
+                        target.lines[index].text = remoteLine.text
+                        target.lines[index].isStreaming = false
                     }
                     continue
                 }
@@ -1713,22 +2317,12 @@ struct ChatPacket: Codable {
         }
 
         // Stable chronological merge across client messages, local-only slash commands, and host turns.
-        let enumerated = target.lines.enumerated().map { ($0.offset, $0.element) }
-        target.lines = enumerated.sorted { lhs, rhs in
-            if lhs.1.date != rhs.1.date { return lhs.1.date < rhs.1.date }
-            if older && previousIDs.contains(lhs.1.id) != previousIDs.contains(rhs.1.id) {
-                return !previousIDs.contains(lhs.1.id)
-            }
-            if let t1 = lhs.1.codexTurnID, let t2 = rhs.1.codexTurnID, t1 == t2, lhs.1.turnSequence != rhs.1.turnSequence {
-                return lhs.1.turnSequence < rhs.1.turnSequence
-            }
-            return lhs.0 < rhs.0
-        }.map(\.1)
+        sortTimelineLines(&target.lines, older: older, previousIDs: previousIDs)
 
         if packet.pagedHistory == true {
             // Preserve the older continuation across overlapping head refreshes.
             // A missed interval starts a fresh chain from the new head page.
-            if older || target.latestPageID == nil || !incoming.contains(where: { $0.id == target.latestPageID }) {
+            if initialSyncProgress != nil || older || target.latestPageID == nil || !incoming.contains(where: { $0.id == target.latestPageID }) {
                 target.historyCursor = packet.historyCursor
                 let first = incoming.first
                 target.historyBoundaryID = first.flatMap { item in
@@ -1757,7 +2351,9 @@ struct ChatPacket: Codable {
             target.updatedAt = max(target.updatedAt, newestDate)
         }
 
-        if loadedRooms[targetID] != target { saveRoom(target, prepending: older) }
+        if loadedRooms[targetID] != target || unsavedBaselines[targetID] != nil || initialSyncProgress != nil {
+            saveRoom(target, prepending: older)
+        }
         if room == targetID {
             if older { visibleLimit = lines.count + ChatHistoryCursor.pageSize }
             publishHistory(target)
@@ -1876,6 +2472,7 @@ struct ChatPacket: Codable {
         let trimmedDraft = value.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let previewLineText: String? = {
             guard let lastLine else { return nil }
+            if lastLine.role == "changes" { return "本轮 Codex Changes" }
             if let att = lastLine.attachment {
                 let prefix = att.kind == "photo" ? "[图片]" : att.kind == "video" ? "[视频]" : "[文件]"
                 let body = lastLine.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1991,6 +2588,17 @@ struct ChatPacket: Codable {
         }
     }
 
+    private func applyConfig(_ config: CodexModelConfigSummary, revision: Int?) {
+        if let revision {
+            guard revision >= configRevision else { return }
+            configRevision = revision
+        }
+        guard config != modelConfig else { return }
+        modelConfig = config
+        hostCache.modelConfig = config
+        persistHostCache()
+    }
+
     private func persistHostCache() {
         guard let storageHostID else { return }
         try? store.save(hostCache, host: storageHostID)
@@ -2029,25 +2637,341 @@ struct ChatPacket: Codable {
             }
         return filtered.isEmpty ? nil : filtered
     }
+
+    // MARK: Live Stream, Turn Trace & Takeover Synthesis
+
+    private static func roleSortRank(_ role: String) -> Int {
+        switch role {
+        case "user": return 0
+        case "trace": return 1
+        case "progress": return 2
+        case "assistant": return 3
+        case "changes": return 4
+        default: return 5
+        }
+    }
+
+    private func sortTimelineLines(_ lines: inout [ChatLine], older: Bool = false, previousIDs: Set<UUID> = []) {
+        let enumerated = lines.enumerated().map { ($0.offset, $0.element) }
+        lines = enumerated.sorted { lhs, rhs in
+            if let t1 = lhs.1.codexTurnID, let t2 = rhs.1.codexTurnID, !t1.isEmpty, t1 == t2 {
+                let r1 = Self.roleSortRank(lhs.1.role)
+                let r2 = Self.roleSortRank(rhs.1.role)
+                if r1 != r2 { return r1 < r2 }
+                if lhs.1.turnSequence != rhs.1.turnSequence { return lhs.1.turnSequence < rhs.1.turnSequence }
+                if lhs.1.date != rhs.1.date { return lhs.1.date < rhs.1.date }
+                return lhs.0 < rhs.0
+            }
+            if lhs.1.date != rhs.1.date { return lhs.1.date < rhs.1.date }
+            if older && previousIDs.contains(lhs.1.id) != previousIDs.contains(rhs.1.id) {
+                return !previousIDs.contains(lhs.1.id)
+            }
+            return lhs.0 < rhs.0
+        }.map(\.1)
+    }
+
+    private func resolveTargetRoomID(for p: ChatPacket) -> UUID? {
+        if let roomID = p.room { return roomID }
+        if let tid = p.thread, !tid.isEmpty {
+            if let current = room, cachedRoom(current)?.thread == tid { return current }
+            return hostCache.rooms.first(where: { $0.thread == tid })?.id
+        }
+        return nil
+    }
+
+    private func applyStreamDelta(_ p: ChatPacket) {
+        guard let payload = p.streamDelta, let targetID = resolveTargetRoomID(for: p) else { return }
+        var target = cachedRoom(targetID) ?? CachedChatRoom(
+            id: targetID,
+            project: p.project,
+            title: nonEmptyTitle(p.text) ?? defaultRoomTitle(for: p.project),
+            thread: p.thread,
+            lines: [],
+            updatedAt: Date()
+        )
+        if let nextProject = p.project { target.project = nextProject }
+        if let nextThread = p.thread, !nextThread.isEmpty { target.thread = nextThread }
+        let resolvedThread = target.thread ?? p.thread ?? targetID.uuidString
+        let isClientTurn = target.clientInitiatedTurnIDs.contains(payload.turnID)
+        let origin: MessageOrigin = isClientTurn ? .client : .host
+        let anchorDate: Date = {
+            if let existing = target.lines.last(where: { $0.codexTurnID == payload.turnID })?.date {
+                return existing
+            }
+            if let ms = payload.startedAtMs {
+                return Date(timeIntervalSince1970: Double(ms) / 1_000.0)
+            }
+            return Date()
+        }()
+
+        if roomSettings[targetID]?.activeTurnID != payload.turnID {
+            var settings = roomSettings[targetID] ?? ChatThreadLiveSettings(threadID: target.thread)
+            settings.activeTurnID = payload.turnID
+            roomSettings[targetID] = settings
+        }
+
+        switch payload.target {
+        case .finalMessage:
+            if let traceIdx = target.lines.firstIndex(where: { $0.codexTurnID == payload.turnID && $0.role == "trace" }) {
+                var trace = target.lines[traceIdx].turnTrace ?? ChatTurnTrace(turnID: payload.turnID)
+                trace.applyDelta(payload)
+                target.lines[traceIdx].turnTrace = trace
+                target.lines[traceIdx].text = trace.summaryTitle
+            }
+            target.lines.removeAll { $0.codexTurnID == payload.turnID && $0.isReplyPreview == true }
+            if let msgIdx = target.lines.firstIndex(where: {
+                $0.codexTurnID == payload.turnID && $0.role == "assistant" &&
+                ($0.codexItemID == payload.itemID || ($0.codexItemID == nil && $0.isStreaming == true))
+            }) {
+                target.lines[msgIdx].codexItemID = payload.itemID
+                target.lines[msgIdx].text += payload.delta
+                target.lines[msgIdx].isStreaming = true
+            } else {
+                let assistantCount = target.lines.filter { $0.codexTurnID == payload.turnID && $0.role == "assistant" }.count
+                let userCount = target.lines.filter { $0.codexTurnID == payload.turnID && $0.role == "user" }.count
+                let seq = userCount + assistantCount
+                let lineID = ChatLine.deterministicID(threadID: resolvedThread, turnID: payload.turnID, sequence: seq, role: "assistant")
+                let created = ChatLine(
+                    id: lineID,
+                    role: "assistant",
+                    text: payload.delta,
+                    date: anchorDate.addingTimeInterval(0.002),
+                    origin: origin,
+                    codexTurnID: payload.turnID,
+                    turnSequence: seq,
+                    codexItemID: payload.itemID,
+                    isStreaming: true
+                )
+                target.lines.append(created)
+                sortTimelineLines(&target.lines)
+            }
+
+        default:
+            target.lines.removeAll { $0.codexTurnID == payload.turnID && $0.role == "progress" }
+            if let traceIdx = target.lines.firstIndex(where: { $0.codexTurnID == payload.turnID && $0.role == "trace" }) {
+                var trace = target.lines[traceIdx].turnTrace ?? ChatTurnTrace(turnID: payload.turnID, startedAtMs: payload.startedAtMs)
+                trace.applyDelta(payload)
+                target.lines[traceIdx].turnTrace = trace
+                target.lines[traceIdx].text = trace.summaryTitle
+            } else {
+                var trace = ChatTurnTrace(turnID: payload.turnID, startedAtMs: payload.startedAtMs)
+                trace.applyDelta(payload)
+                if target.lines.contains(where: { $0.codexTurnID == payload.turnID && $0.role == "assistant" && !$0.text.isEmpty }) {
+                    trace.hasFinalAnswer = true
+                }
+                let traceID = ChatLine.deterministicID(threadID: resolvedThread, turnID: payload.turnID, sequence: 0, role: "trace")
+                let created = ChatLine(
+                    id: traceID,
+                    role: "trace",
+                    text: trace.summaryTitle,
+                    date: anchorDate.addingTimeInterval(0.001),
+                    origin: origin,
+                    codexTurnID: payload.turnID,
+                    turnSequence: 0,
+                    turnTrace: trace
+                )
+                target.lines.append(created)
+                sortTimelineLines(&target.lines)
+            }
+        }
+
+        target.updatedAt = Date()
+        loadedRooms[targetID] = target
+        upsertRoomSummary(target)
+        scheduleRoomPersist(targetID)
+        if room == targetID {
+            visibleLimit = max(visibleLimit, min(target.lines.count, lines.count + 2))
+            publishHistory(target)
+            self.project = target.project
+            self.thread = target.thread
+        }
+    }
+
+    private func applyTraceUpdate(_ p: ChatPacket) {
+        guard var incoming = p.turnTrace, !incoming.steps.isEmpty, let targetID = resolveTargetRoomID(for: p) else { return }
+        var target = cachedRoom(targetID) ?? CachedChatRoom(
+            id: targetID,
+            project: p.project,
+            title: nonEmptyTitle(p.text) ?? defaultRoomTitle(for: p.project),
+            thread: p.thread,
+            lines: [],
+            updatedAt: Date()
+        )
+        if let nextProject = p.project { target.project = nextProject }
+        if let nextThread = p.thread, !nextThread.isEmpty { target.thread = nextThread }
+        let resolvedThread = target.thread ?? p.thread ?? targetID.uuidString
+        let isClientTurn = target.clientInitiatedTurnIDs.contains(incoming.turnID)
+        let origin: MessageOrigin = isClientTurn ? .client : .host
+        if target.lines.contains(where: { $0.codexTurnID == incoming.turnID && $0.role == "assistant" && !$0.text.isEmpty }) {
+            incoming.hasFinalAnswer = true
+        }
+        target.lines.removeAll { $0.codexTurnID == incoming.turnID && $0.role == "progress" }
+        let traceID = ChatLine.deterministicID(threadID: resolvedThread, turnID: incoming.turnID, sequence: 0, role: "trace")
+        if let idx = target.lines.firstIndex(where: { $0.id == traceID || ($0.codexTurnID == incoming.turnID && $0.role == "trace") }) {
+            if target.lines[idx].turnTrace?.hasFinalAnswer == true { incoming.hasFinalAnswer = true }
+            target.lines[idx].id = traceID
+            target.lines[idx].turnTrace = incoming
+            target.lines[idx].text = incoming.summaryTitle
+        } else {
+            let baseDate: Date = {
+                if let userDate = target.lines.first(where: { $0.codexTurnID == incoming.turnID && $0.role == "user" })?.date {
+                    return userDate.addingTimeInterval(0.001)
+                }
+                if let ms = incoming.startedAtMs {
+                    return Date(timeIntervalSince1970: Double(ms) / 1_000.0)
+                }
+                return Date()
+            }()
+            let line = ChatLine(
+                id: traceID,
+                role: "trace",
+                text: incoming.summaryTitle,
+                date: baseDate,
+                origin: origin,
+                codexTurnID: incoming.turnID,
+                turnSequence: 0,
+                turnTrace: incoming
+            )
+            target.lines.append(line)
+            sortTimelineLines(&target.lines)
+        }
+        target.updatedAt = Date()
+        loadedRooms[targetID] = target
+        upsertRoomSummary(target)
+        scheduleRoomPersist(targetID)
+        if room == targetID {
+            visibleLimit = max(visibleLimit, min(target.lines.count, lines.count + 2))
+            publishHistory(target)
+            self.project = target.project
+            self.thread = target.thread
+        }
+    }
+
+    private func applyTurnStateChange(_ p: ChatPacket) {
+        guard let targetID = resolveTargetRoomID(for: p) else { return }
+        if let settings = p.threadSettings {
+            roomSettings[targetID] = settings
+        } else {
+            var current = roomSettings[targetID] ?? ChatThreadLiveSettings(threadID: p.thread)
+            current.activeTurnID = p.turnID
+            roomSettings[targetID] = current
+        }
+        let activeTurn = roomSettings[targetID]?.activeTurnID
+        guard activeTurn == nil || activeTurn?.isEmpty == true, var target = cachedRoom(targetID) else { return }
+        var changed = false
+        let finishedStatus: ChatTraceStepStatus = {
+            switch p.text?.lowercased() {
+            case "failed", "error": return .failed
+            case "interrupted", "cancelled", "canceled": return .interrupted
+            default: return .completed
+            }
+        }()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        for idx in target.lines.indices {
+            if target.lines[idx].isStreaming == true {
+                target.lines[idx].isStreaming = false
+                changed = true
+            }
+            if target.lines[idx].role == "trace", target.lines[idx].turnTrace?.turnStatus == .running {
+                target.lines[idx].turnTrace?.markCompleted(status: finishedStatus, completedAtMs: nowMs)
+                target.lines[idx].text = target.lines[idx].turnTrace?.summaryTitle ?? target.lines[idx].text
+                changed = true
+            }
+        }
+        if changed {
+            saveRoom(target)
+            if room == targetID { publishHistory(target) }
+        }
+    }
+
+    private func applyThreadForked(_ p: ChatPacket) {
+        guard let targetID = p.room ?? room, let newThread = p.thread, !newThread.isEmpty else { return }
+        if var target = cachedRoom(targetID) {
+            if let oldThread = target.thread {
+                threadSyncRequests.removeValue(forKey: oldThread)
+                partialSyncText.removeValue(forKey: oldThread)
+            }
+            target.thread = newThread
+            if let nextProject = p.project { target.project = nextProject }
+            if let settings = p.threadSettings { roomSettings[targetID] = settings }
+            target.updatedAt = Date()
+            saveRoom(target)
+            if room == targetID {
+                self.thread = newThread
+                self.project = target.project
+                publishHistory(target)
+                requestSyncThreadIfNeeded(for: targetID, force: true)
+            }
+        }
+        if let message = p.text, !message.isEmpty {
+            toast = message
+        }
+    }
 }
 
 struct CodexModelSettingsView: View {
     @ObservedObject var chat: ProjectChatClient
     @Environment(\.dismiss) private var dismiss
     @State private var config: CodexModelConfigSummary?
+    @State private var scopeToThread = true
     @State private var model = ""
     @State private var effort = ""
+    @State private var access = ""
+    @State private var approval = ""
+    @State private var planMode = false
+    @State private var confirmFullAccess = false
+    @State private var conflict = false
     @State private var errorMessage: String?
     @State private var busy = true
 
+    private var canScopeToThread: Bool { chat.room != nil && chat.supportsLiveStream }
+    private var liveThreadSettings: ChatThreadLiveSettings? { chat.currentRoomSettings }
     private var option: CodexModelOption? { config?.availableModels.first { $0.id == model } }
     private var selectedEffort: String? { option?.efforts.contains(effort) == true ? effort : nil }
+    private var dirty: Bool {
+        guard let config else { return false }
+        if scopeToThread && canScopeToThread {
+            let baseModel = liveThreadSettings?.model ?? config.effectiveModelID ?? ""
+            let baseEffort = liveThreadSettings?.effort ?? config.effectiveEffort ?? ""
+            let baseApproval = liveThreadSettings?.approvalPolicy ?? config.access?.approval ?? ""
+            let baseAccess = liveThreadSettings?.permissionsProfile ?? liveThreadSettings?.sandboxMode ?? config.access?.selected ?? ""
+            let basePlan = liveThreadSettings?.isPlanMode ?? false
+            return model != baseModel || effort != baseEffort || approval != baseApproval || access != baseAccess || planMode != basePlan
+        }
+        return model != (config.effectiveModelID ?? "") || effort != (config.effectiveEffort ?? "") ||
+            access != (config.access?.selected ?? "") || approval != (config.access?.approval ?? "")
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                if !chat.ready { Label("主机离线，显示此 Mac 上次同步的配置。", systemImage: "wifi.slash") }
+                if canScopeToThread {
+                    Section {
+                        Picker("生效范围", selection: $scopeToThread) {
+                            Text("当前会话（双端实时同步）").tag(true)
+                            Text("Mac 全局默认").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: scopeToThread) { _, _ in
+                            if let config { apply(config) }
+                        }
+                    }
+                }
                 if let config {
-                    Section("Mac 当前配置") { Text(config.statusTitle) }
+                    Section(scopeToThread && canScopeToThread ? "当前会话生效状态" : "Mac 当前配置") {
+                        if scopeToThread && canScopeToThread, let live = liveThreadSettings, let liveModel = live.model, !liveModel.isEmpty {
+                            Text("\(liveModel) · \(live.effort.map(CodexModelConfigSummary.shortEffortLabel) ?? "默认推理")")
+                            if let cwd = live.cwd, !cwd.isEmpty {
+                                Text(cwd).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text(chat.modelConfig.statusTitle)
+                        }
+                        if let rights = chat.modelConfig.access {
+                            Text([rights.selected, rights.approval].map(CodexAccessConfig.title).joined(separator: " · ")).foregroundStyle(.secondary)
+                        }
+                    }
                     Section {
                         Picker("模型", selection: $model) {
                             if option == nil { Text(model.isEmpty ? "请选择模型" : model).tag(model) }
@@ -2062,8 +2986,38 @@ struct CodexModelSettingsView: View {
                                 ForEach(option.efforts, id: \.self) { Text(CodexModelConfigSummary.effortLabel($0)).tag($0) }
                             }
                         }
+                        if scopeToThread && canScopeToThread {
+                            Toggle("Plan 规划模式（先出方案再执行）", isOn: $planMode)
+                        }
                     } footer: {
-                        Text("保存到这台 Mac 的 Codex 配置，供远程聊天和桌面新会话使用。")
+                        Text(scopeToThread && canScopeToThread
+                             ? "即时同步至当前 Codex 会话，手机端与 Mac 端后续轮次共享此模型、推理强度与 Plan 模式。"
+                             : "保存为 Mac 的用户默认配置。项目级设置仍然生效。")
+                    }
+                    if let rights = config.access, chat.supportsWorkspaceTools {
+                        Section("访问权限") {
+                            Picker("权限配置", selection: $access) {
+                                if !rights.profiles.contains(where: { $0.id == access }) {
+                                    Text(CodexAccessConfig.title(rights.selected)).tag(rights.selected ?? "")
+                                }
+                                ForEach(rights.profiles) { profile in
+                                    Text(CodexAccessConfig.title(profile.id)).tag(profile.id).disabled(!profile.allowed)
+                                }
+                            }
+                            if let description = rights.profiles.first(where: { $0.id == access })?.description {
+                                Text(description).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Picker("审批策略", selection: $approval) {
+                                if !rights.approvals.contains(approval) {
+                                    Text(CodexAccessConfig.title(rights.approval)).tag(rights.approval ?? "")
+                                }
+                                ForEach(rights.approvals, id: \.self) { Text(CodexAccessConfig.title($0)).tag($0) }
+                            }
+                        }
+                    }
+                    if conflict {
+                        Text("另一端已修改配置。你的选择仍在此处，请载入最新配置后再编辑。")
+                        Button("载入最新配置") { apply(chat.modelConfig) }
                     }
                 }
                 if busy { ProgressView("正在等待 Mac 确认…") }
@@ -2074,32 +3028,60 @@ struct CodexModelSettingsView: View {
             }
             .disabled(busy)
             .formStyle(.grouped)
-            .navigationTitle("Codex 模型")
+            .navigationTitle("Codex 配置")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { Task { await save() } }
-                        .disabled(!chat.ready || busy || option == nil || (option?.efforts.isEmpty == false && selectedEffort == nil))
+                    Button("保存") {
+                        if access.hasSuffix("danger-full-access"), access != config?.access?.selected { confirmFullAccess = true }
+                        else { Task { await save() } }
+                    }
+                    .disabled(!chat.ready || busy || !dirty || conflict || (option?.efforts.isEmpty == false && selectedEffort == nil))
                 }
             }
         }
         #if os(macOS)
-        .frame(minWidth: 400, minHeight: 320)
+        .frame(minWidth: 440, minHeight: 450)
         #endif
         .task(id: chat.hostID) { await load() }
+        .onChange(of: chat.modelConfig) { _, next in
+            guard !busy, config != next else { return }
+            if dirty { conflict = true } else { apply(next) }
+        }
+        .confirmationDialog("允许 Codex 完全访问这台 Mac？", isPresented: $confirmFullAccess) {
+            Button("保存完全访问", role: .destructive) { Task { await save() } }
+        } message: { Text("此配置允许 Codex 访问工作区以外的文件和网络。") }
+    }
+
+    private func apply(_ result: CodexModelConfigSummary) {
+        config = result
+        if scopeToThread && canScopeToThread, let live = liveThreadSettings {
+            model = live.model ?? result.effectiveModelID ?? ""
+            effort = live.effort ?? result.effectiveEffort ?? ""
+            access = live.permissionsProfile ?? live.sandboxMode ?? result.access?.selected ?? ""
+            approval = live.approvalPolicy ?? result.access?.approval ?? ""
+            planMode = live.isPlanMode
+        } else {
+            model = result.effectiveModelID ?? ""
+            effort = result.effectiveEffort ?? ""
+            access = result.access?.selected ?? ""
+            approval = result.access?.approval ?? ""
+            planMode = false
+        }
+        conflict = false
+        errorMessage = nil
     }
 
     private func load() async {
+        scopeToThread = canScopeToThread
         busy = true
-        config = nil
-        errorMessage = nil
+        apply(chat.modelConfig)
         defer { if !Task.isCancelled { busy = false } }
+        guard chat.ready else { return }
         do {
             let result = try await chat.requestModelConfig()
             guard !Task.isCancelled else { return }
-            config = result
-            model = result.effectiveModelID ?? ""
-            effort = result.effectiveEffort ?? ""
+            apply(result)
             if result.availableModels.isEmpty { errorMessage = "Mac 当前没有可选模型。" }
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }
@@ -2107,14 +3089,41 @@ struct CodexModelSettingsView: View {
     }
 
     private func save() async {
+        guard let config else { return }
         busy = true
         errorMessage = nil
         defer { busy = false }
         do {
-            let result = try await chat.requestModelConfig(model: model, effort: selectedEffort)
+            let result: CodexModelConfigSummary
+            if scopeToThread && canScopeToThread {
+                let edit = CodexConfigEdit(
+                    model: option != nil ? model : nil,
+                    effort: selectedEffort,
+                    access: access.isEmpty ? nil : access,
+                    approval: approval.isEmpty ? nil : approval,
+                    collaborationMode: planMode ? "plan" : "default",
+                    threadScoped: true,
+                    expectedVersion: config.version
+                )
+                result = try await chat.requestModelConfig(edit: edit)
+                chat.toast = "当前会话设置已实时同步"
+                dismiss()
+                return
+            } else if chat.supportsWorkspaceTools {
+                let changeModel = model != config.effectiveModelID
+                let edit = CodexConfigEdit(model: changeModel && option != nil ? model : nil,
+                                           effort: changeModel || effort != config.effectiveEffort ? selectedEffort : nil,
+                                           access: access != (config.access?.selected ?? "") ? access : nil,
+                                           approval: approval != (config.access?.approval ?? "") ? approval : nil,
+                                           expectedVersion: config.version)
+                result = try await chat.requestModelConfig(edit: edit)
+            } else {
+                result = try await chat.requestModelConfig(model: model, effort: selectedEffort)
+            }
             chat.toast = "Mac 已保存 · " + result.compactTitle
             dismiss()
         } catch {
+            if config != chat.modelConfig { conflict = true }
             errorMessage = error.localizedDescription
         }
     }
@@ -2194,6 +3203,9 @@ struct ProjectChatView: View {
     @State private var draft = ""
     @State private var dialing = false
     @State private var showModels = false
+    @State private var showGit = false
+    @State private var chooseFiles = false
+    @State private var importing = false
     @State private var dialProject = ""
     @State private var dialTarget = "__new__"
     private var title: String {
@@ -2216,7 +3228,9 @@ struct ProjectChatView: View {
                     }
                 }.menuStyle(.button).buttonStyle(.plain)
                 Spacer()
-                Button { showModels = true } label: { Image(systemName: "cpu") }.accessibilityLabel("切换 Codex 模型")
+                Button { showGit = true } label: { Image(systemName: "arrow.triangle.branch") }
+                    .disabled(!chat.ready || chat.workspaceScope == nil).accessibilityLabel("Git 工作区")
+                Button { showModels = true } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Codex 配置")
                 Button(action: desktop) { Image(systemName: "desktopcomputer") }.accessibilityLabel("远程桌面和设备")
                 Button {
                     prepareDial()
@@ -2225,6 +3239,19 @@ struct ProjectChatView: View {
             Divider()
             if chat.callID != nil {
                 HStack { Text(chat.callState); Spacer(); Button("挂断", role: .destructive) { chat.end() } }.padding()
+            }
+            if let settings = chat.currentRoomSettings, settings.isPlanMode || (settings.goalText?.isEmpty == false) {
+                ChatThreadGoalBanner(
+                    goalText: settings.goalText ?? "",
+                    goalStatus: settings.goalStatus,
+                    isPlanMode: settings.isPlanMode,
+                    onClearGoal: settings.goalText?.isEmpty == false ? {
+                        chat.performSlashAction(.init(command: .goalClear))
+                    } : nil,
+                    onExitPlan: settings.isPlanMode ? {
+                        chat.updateThreadSettings(CodexConfigEdit(collaborationMode: "default", threadScoped: true))
+                    } : nil
+                )
             }
             ScrollView {
                 LazyVStack(spacing: 9) {
@@ -2239,8 +3266,32 @@ struct ProjectChatView: View {
                     ForEach(chat.lines) { line in
                         let own = line.role == "user"
                         HStack { if own { Spacer(minLength: 40) }
-                            Text(line.text).textSelection(.enabled).padding(10)
+                            if line.role == "changes" {
+                                ChatChangesButton(line: line, chat: chat)
+                            } else if line.role == "trace", let trace = line.turnTrace {
+                                ChatTurnTraceView(
+                                    trace: trace,
+                                    manualExpanded: chat.traceManualExpansion[trace.turnID],
+                                    onToggle: { chat.toggleTraceExpansion(turnID: trace.turnID, trace: trace) }
+                                )
+                            } else {
+                            VStack(alignment: .leading) {
+                                if let attachment = line.attachment {
+                                    Label(attachment.names.joined(separator: "、"), systemImage: "paperclip")
+                                        .font(.callout)
+                                    if let id = attachment.transferID, let scope = chat.workspaceScope, let open = chat.openChatAttachment {
+                                        Button(chat.localSend == nil ? "取回附件" : "在访达中显示") {
+                                            Task {
+                                                do { try await open(id, scope) }
+                                                catch { chat.toast = error.localizedDescription }
+                                            }
+                                        }.font(.caption).disabled(!chat.ready)
+                                    }
+                                }
+                                if !line.text.isEmpty { Text(line.text).textSelection(.enabled) }
+                            }.padding(10)
                                 .background(own ? Color.accentColor.opacity(0.17) : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 15))
+                            }
                             if !own { Spacer(minLength: 40) }
                         }.id(line.id.uuidString)
                     }
@@ -2251,13 +3302,74 @@ struct ProjectChatView: View {
             .defaultScrollAnchor(.bottom, for: .alignment)
             .modifier(ChatHistoryScroll(chat: chat, bottomAnchor: "project-chat-bottom"))
             Divider()
+            ChatApprovalBar(chat: chat)
+            ChatQueueStripView(
+                items: chat.currentQueuedItems,
+                onSteerItem: chat.isCurrentTurnRunning ? { item in
+                    chat.performQueueAction(.init(action: .delete, submissionID: item.id))
+                    chat.steerTurn(item.text)
+                } : nil,
+                onDeleteItem: { item in
+                    chat.performQueueAction(.init(action: .delete, submissionID: item.id))
+                },
+                onMoveUp: { idx in
+                    var ids = chat.currentQueuedItems.map(\.id)
+                    guard idx > 0, idx < ids.count else { return }
+                    ids.swapAt(idx, idx - 1)
+                    chat.performQueueAction(.init(action: .reorder, orderedIDs: ids))
+                }
+            )
             HStack {
+                if chat.sendChatFiles != nil {
+                    Button { chooseFiles = true } label: { Image(systemName: "paperclip") }
+                        .accessibilityLabel("添加附件").disabled(importing || !chat.ready || chat.workspaceScope == nil)
+                }
                 TextField("消息", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...5)
+                if chat.isCurrentTurnRunning && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        chat.interruptTurn()
+                    } label: {
+                        Image(systemName: "stop.circle.fill").font(.title2).foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("停止当前轮次")
+                } else if chat.isCurrentTurnRunning {
+                    Button {
+                        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !text.isEmpty else { return }
+                        chat.steerTurn(text)
+                        draft = ""
+                    } label: {
+                        Text("插话").font(.callout.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!chat.ready || chat.room == nil || draft.utf8.count > 16000)
+                }
                 Button {
                     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if text == "/model" || text == "/effort" { showModels = true }
+                    if ["/model", "/effort", "/permissions"].contains(text) { showModels = true }
+                    else if text == "/git" || text == "/diff" { showGit = true }
                     else if text == "/call" { prepareDial() }
                     else if text == "/project" { chat.send(ChatPacket(kind: "catalog")); selecting = true }
+                    else if text == "/plan" {
+                        let next = (chat.currentRoomSettings?.isPlanMode == true) ? "default" : "plan"
+                        chat.performSlashAction(.init(command: .plan, argument: next))
+                    } else if text.hasPrefix("/goal") {
+                        let arg = String(text.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        chat.performSlashAction(.init(command: arg.isEmpty || arg == "clear" ? .goalClear : .goalSet, argument: arg))
+                    } else if text == "/compact" {
+                        chat.performSlashAction(.init(command: .compact))
+                    } else if text == "/fork" {
+                        chat.performSlashAction(.init(command: .fork))
+                    } else if text.hasPrefix("/side ") {
+                        let q = String(text.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !q.isEmpty { chat.performSlashAction(.init(command: .side, argument: q)) }
+                    } else if text.hasPrefix("/review") {
+                        let arg = String(text.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        chat.performSlashAction(.init(command: .review, argument: arg.isEmpty ? nil : arg))
+                    } else if text == "/takeover" {
+                        chat.performSlashAction(.init(command: .takeover))
+                    }
                     else { chat.post(text) }
                     draft = ""
                 } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
@@ -2265,6 +3377,21 @@ struct ProjectChatView: View {
             }.padding()
         }
         .sheet(isPresented: $showModels) { CodexModelSettingsView(chat: chat) }
+        .sheet(isPresented: $showGit) {
+            if let scope = chat.workspaceScope { ChatGitView(chat: chat, scope: scope) }
+        }
+        .fileImporter(isPresented: $chooseFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard let scope = chat.workspaceScope, let send = chat.sendChatFiles, case .success(let urls) = result else { return }
+            let caption = draft
+            importing = true
+            Task {
+                defer { importing = false }
+                do {
+                    try await send(urls, caption, scope)
+                    if chat.workspaceScope == scope, draft == caption { draft = "" }
+                } catch { chat.toast = error.localizedDescription }
+            }
+        }
         .confirmationDialog("选择项目", isPresented: $selecting) {
             ForEach(chat.projects) { p in Button(p.name) { chat.selectProject(p.id) } }
         }

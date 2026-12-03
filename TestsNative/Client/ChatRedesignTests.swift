@@ -110,6 +110,284 @@ final class SyncedUserContentTests: XCTestCase {
     }
 }
 
+@MainActor final class ChatGitPanelTests: XCTestCase {
+    func testPanelRequestsTheOpenRoomsRepositoryAndRendersItsFileGroups() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = ProjectChatClient(store: ChatHistoryStore(directory: root))
+        let commits: [GitCommitEntry] = [
+            .init(
+                id: "c5000019a8b7c6d5",
+                subject: "feat(git): VS Code 节点式拓扑图谱与紧凑目录树",
+                parents: ["c4000017e6f5a4b3", "c4000021c2d3e4f5"],
+                author: "mac038",
+                timestamp: 1_796_281_200,
+                refs: [.init(name: "feature/git-graph", kind: .headBranch)]
+            ),
+            .init(
+                id: "c4000021c2d3e4f5",
+                subject: "feat(diff): 双栏等宽行号装订线与增删比例条",
+                parents: ["c3000018a9b0c1d2"],
+                author: "Codex",
+                timestamp: 1_796_279_400,
+                refs: [.init(name: "origin/feature/git-graph", kind: .remoteBranch)]
+            ),
+            .init(
+                id: "c4000017e6f5a4b3",
+                subject: "fix(sync): WebRTC 附件与四项远程配置实时同步",
+                parents: ["c3000018a9b0c1d2"],
+                author: "mac038",
+                timestamp: 1_796_277_600,
+                refs: [.init(name: "fix/rtc-sync", kind: .localBranch)]
+            ),
+            .init(
+                id: "c3000018a9b0c1d2",
+                subject: "chore(release): 标记远程工作区稳定基线",
+                parents: ["c2000013f4e5d6c7"],
+                author: "mac038",
+                timestamp: 1_796_274_000,
+                refs: [
+                    .init(name: "main", kind: .localBranch),
+                    .init(name: "origin/main", kind: .remoteBranch),
+                    .init(name: "v1.4.0", kind: .tag)
+                ]
+            ),
+            .init(
+                id: "c2000013f4e5d6c7",
+                subject: "feat(workspace): 支持远程查看逐轮 Codex Changes",
+                parents: [],
+                author: "Codex",
+                timestamp: 1_796_270_000,
+                refs: []
+            )
+        ]
+        let status = GitRepoStatusSnapshot(
+            name: "ForConnect",
+            branch: "feature/git-graph",
+            upstream: "origin/feature/git-graph",
+            tracking: "+2 -1",
+            isRoot: true,
+            version: "fixture",
+            files: [
+                .init(path: "Apps/Shared/ChatGitModels.swift", indexStatus: "M", worktreeStatus: " ", stagedAdditions: 95, stagedDeletions: 4),
+                .init(path: "Apps/Client/Chat/ChatGitView.swift", indexStatus: " ", worktreeStatus: "M", unstagedAdditions: 168, unstagedDeletions: 42),
+                .init(path: "Apps/Client/Chat/GitGraphTheme.swift", indexStatus: "?", worktreeStatus: "?", unstagedAdditions: 36, unstagedDeletions: 0),
+                .init(path: "README.md", indexStatus: " ", worktreeStatus: "M", unstagedAdditions: 12, unstagedDeletions: 2)
+            ],
+            branches: ["main", "feature/git-graph", "fix/rtc-sync"],
+            commits: commits,
+            headOID: "c5000019a8b7c6d5",
+            aheadCount: 2,
+            behindCount: 1
+        )
+        let requested = expectation(description: "Git 面板读取当前房间")
+        var fulfilledOnce = false
+        chat.bindLocal(hostID: "preview") { packet in
+            guard packet.kind == "gitOperation" else { return }
+            XCTAssertEqual(packet.room, chat.room)
+            XCTAssertEqual(packet.project, "sample")
+            XCTAssertEqual(packet.gitOperation?.action, .status)
+            chat.receive(ChatPacket(kind: "gitResult", request: packet.request, room: packet.room, project: packet.project,
+                                    gitResult: .init(status: status)))
+            if !fulfilledOnce {
+                fulfilledOnce = true
+                requested.fulfill()
+            }
+        }
+        chat.receive(ChatPacket(kind: "catalog", workspaceTools: true))
+        chat.open(project: "sample")
+        let scope = try XCTUnwrap(chat.workspaceScope)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let view = UIHostingController(rootView: ChatGitView(chat: chat, scope: scope).environment(\.locale, Locale(identifier: "zh_CN")))
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = view
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); chat.localSend = nil }
+        await fulfillment(of: [requested], timeout: 3)
+        try await Task.sleep(for: .milliseconds(350))
+        window.layoutIfNeeded()
+        func scrollViews(in rootView: UIView) -> [UIScrollView] {
+            var found: [UIScrollView] = []
+            if let sv = rootView as? UIScrollView { found.append(sv) }
+            for child in rootView.subviews { found.append(contentsOf: scrollViews(in: child)) }
+            return found
+        }
+        let mainScroll = try XCTUnwrap(scrollViews(in: view.view).max(by: { $0.contentSize.height < $1.contentSize.height }))
+        XCTAssertGreaterThan(mainScroll.contentSize.height, 420)
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "chat_git_panel"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        let bottomOffset = max(0, mainScroll.contentSize.height - mainScroll.bounds.height + mainScroll.adjustedContentInset.bottom)
+        mainScroll.setContentOffset(CGPoint(x: 0, y: bottomOffset), animated: false)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        let graphImage = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let graphAttachment = XCTAttachment(image: graphImage)
+        graphAttachment.name = "chat_git_graph"
+        graphAttachment.lifetime = .keepAlways
+        add(graphAttachment)
+
+        window.overrideUserInterfaceStyle = .dark
+        mainScroll.setContentOffset(CGPoint(x: 0, y: -mainScroll.adjustedContentInset.top), animated: false)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        let darkGraphImage = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let darkGraphAttachment = XCTAttachment(image: darkGraphImage)
+        darkGraphAttachment.name = "chat_git_panel_dark"
+        darkGraphAttachment.lifetime = .keepAlways
+        add(darkGraphAttachment)
+
+        chat.localSend = nil
+        window.rootViewController = nil
+        window.isHidden = true
+        previous?.makeKey()
+        try await Task.sleep(for: .milliseconds(60))
+    }
+
+    func testDiffViewerAndChangesCardRenderDualGutterAndNodeTree() async throws {
+        let samplePatch = """
+        diff --git a/Apps/Shared/ChatGitView.swift b/Apps/Shared/ChatGitView.swift
+        index 83f12a0..9c41b2e 100644
+        --- a/Apps/Shared/ChatGitView.swift
+        +++ b/Apps/Shared/ChatGitView.swift
+        @@ -12,6 +12,9 @@ struct ChatGitView: View {
+             @ObservedObject var chat: ProjectChatClient
+             let scope: ChatWorkspaceScope
+        -    @State private var legacyList = true
+        +    @State private var treeMode = true
+        +    @State private var showBranchDrawer = false
+        +    @State private var selectedCommitID: String?
+             var body: some View {
+                 NavigationStack {
+        diff --git a/Apps/Host/StudioGitService.swift b/Apps/Host/StudioGitService.swift
+        new file mode 100644
+        --- /dev/null
+        +++ b/Apps/Host/StudioGitService.swift
+        @@ -0,0 +1,3 @@
+        +struct StudioGitService {
+        +    func snapshot() throws -> GitRepoStatusSnapshot {}
+        +}
+        """
+
+        let parsed = GitDiffDocument.parse(samplePatch)
+        XCTAssertEqual(parsed.files.count, 2)
+        XCTAssertEqual(parsed.totalAdded, 6)
+        XCTAssertEqual(parsed.totalRemoved, 1)
+        XCTAssertEqual(parsed.files[0].statusCode, "M")
+        XCTAssertEqual(parsed.files[1].statusCode, "A")
+        let firstDeletion = try XCTUnwrap(parsed.files[0].lines.first { $0.kind == .deletion })
+        XCTAssertEqual(firstDeletion.oldLineNumber, 14)
+        XCTAssertNil(firstDeletion.newLineNumber)
+        let firstAddition = try XCTUnwrap(parsed.files[0].lines.first { $0.kind == .addition })
+        XCTAssertNil(firstAddition.oldLineNumber)
+        XCTAssertEqual(firstAddition.newLineNumber, 14)
+
+        let tree = GitFileTreeNode.build(from: [
+            .init(path: "Apps/Client/Chat/BotChatView.swift", indexStatus: " ", worktreeStatus: "M"),
+            .init(path: "Apps/Client/Chat/ChatGitView.swift", indexStatus: " ", worktreeStatus: "M")
+        ])
+        XCTAssertEqual(tree.count, 1)
+        XCTAssertEqual(tree[0].name, "Apps/Client/Chat")
+        XCTAssertEqual(tree[0].totalFileCount, 2)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = ProjectChatClient(store: ChatHistoryStore(directory: root))
+        chat.bindLocal(hostID: "diff-preview") { packet in
+            guard packet.gitOperation?.action == .diff else { return }
+            chat.receive(ChatPacket(kind: "gitResult", request: packet.request, room: packet.room, project: packet.project,
+                                    gitResult: .init(diff: samplePatch)))
+        }
+        chat.receive(ChatPacket(kind: "catalog", workspaceTools: true))
+        chat.open(project: "sample")
+        let scope = try XCTUnwrap(chat.workspaceScope)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let showcase = VStack(spacing: 14) {
+            ChatChangesButton(line: ChatLine(role: "changes", text: samplePatch))
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+            NavigationStack {
+                GitPatchPage(chat: chat, scope: scope, operation: .init(action: .diff, path: "Apps/Shared/ChatGitView.swift"), title: "ChatGitView.swift")
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .environment(\.locale, Locale(identifier: "zh_CN"))
+
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = UIHostingController(rootView: showcase)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey(); chat.localSend = nil }
+        try await Task.sleep(for: .milliseconds(350))
+        window.layoutIfNeeded()
+        let diffImage = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let diffAttachment = XCTAttachment(image: diffImage)
+        diffAttachment.name = "chat_diff_and_card"
+        diffAttachment.lifetime = .keepAlways
+        add(diffAttachment)
+
+        window.overrideUserInterfaceStyle = .dark
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        let darkDiffImage = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let darkDiffAttachment = XCTAttachment(image: darkDiffImage)
+        darkDiffAttachment.name = "chat_diff_and_card_dark"
+        darkDiffAttachment.lifetime = .keepAlways
+        add(darkDiffAttachment)
+
+        chat.localSend = nil
+        window.rootViewController = nil
+        window.isHidden = true
+        previous?.makeKey()
+        try await Task.sleep(for: .milliseconds(60))
+    }
+
+    func testOpenFileDiffRefreshesWhenTheHostReconnectsWithoutAnotherGitChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = ProjectChatClient(store: ChatHistoryStore(directory: root))
+        let initial = expectation(description: "首次读取文件差异")
+        let reconnected = expectation(description: "重连后读取相同文件的新差异")
+        var reads = 0
+        chat.bindLocal(hostID: "git-host") { packet in
+            guard packet.gitOperation?.action == .diff else { return }
+            reads += 1
+            XCTAssertEqual(packet.gitOperation?.path, "sample.txt")
+            chat.receive(ChatPacket(kind: "gitResult", request: packet.request, room: packet.room, project: packet.project,
+                                    gitResult: .init(diff: "@@ -0,0 +1 @@\n+\(reads)\n")))
+            if reads == 1 { initial.fulfill() }
+            if reads == 2 { reconnected.fulfill() }
+        }
+        chat.receive(ChatPacket(kind: "catalog", workspaceTools: true))
+        chat.open(project: "sample")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let scope = try XCTUnwrap(chat.workspaceScope)
+        let page = GitPatchPage(chat: chat, scope: scope, operation: .init(action: .diff, path: "sample.txt"), title: "sample.txt")
+        window.rootViewController = UIHostingController(rootView: page)
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil; chat.localSend = nil }
+        await fulfillment(of: [initial], timeout: 2)
+        chat.ready = false
+        try await Task.sleep(for: .milliseconds(100))
+        chat.ready = true
+        chat.receive(ChatPacket(kind: "catalog", workspaceTools: true))
+        await fulfillment(of: [reconnected], timeout: 2)
+
+        chat.localSend = nil
+        window.rootViewController = nil
+        window.isHidden = true
+        try await Task.sleep(for: .milliseconds(60))
+    }
+}
+
 final class ChatCommandTests: XCTestCase {
     func testLocalCommandsAndArguments() {
         XCTAssertEqual(ChatCommand.parse("/call"), .local(.call, argument: ""))
@@ -136,7 +414,7 @@ final class ChatCommandTests: XCTestCase {
     func testSuggestions() {
         XCTAssertEqual(ChatCommand.suggestions(for: "/"), ChatCommand.menuItems)
         XCTAssertEqual(ChatCommand.suggestions(for: "/de"), [.desktop])
-        XCTAssertEqual(ChatCommand.suggestions(for: "/s"), [.sync, .sh, .status, .settings])
+        XCTAssertEqual(ChatCommand.suggestions(for: "/s"), [.sync, .sh, .status, .settings, .side])
         XCTAssertTrue(ChatCommand.suggestions(for: "/call x").isEmpty)
         XCTAssertTrue(ChatCommand.suggestions(for: "call").isEmpty)
     }

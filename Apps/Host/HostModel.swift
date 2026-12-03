@@ -145,7 +145,6 @@ import ForConnectCore
             MainActor.assumeIsolated {
                 self?.injector?.releaseAll()
                 self?.endSession()
-                self?.messages.stop()
             }
         }
         startTimers()
@@ -219,9 +218,6 @@ import ForConnectCore
             }
             self.service = service; address = url.absoluteString
             registrationDeviceID = service.transport.credentials.device.id
-            service.onIM = { [weak self, weak service] message in
-                guard let self, self.service === service else { return }; self.messages.receive(message)
-            }
             service.onICE = { [weak self, weak service] servers in
                 guard let self, self.service === service else { return }
                 let mode = DesktopTransportMode(rawValue: self.sessionMode) ?? .direct
@@ -234,12 +230,10 @@ import ForConnectCore
                 guard let self, let service, self.service === service else { return }; self.running = true; self.bootstrapToken = ""
                 self.status = self.currentSession == nil ? "等待已配对设备连接" : "桌面保持连接，正在恢复控制服务"; self.error = nil; self.keepAwake()
                 service.chats.bind(self.localChat, transport: service.transport)
-                self.messages.connect(service.transport)
                 self.createPairingCode()
             }
             service.onDisconnect = { [weak self, weak service] in
                 guard let self, self.service === service else { return }
-                self.messages.disconnected()
                 self.rtc?.setSignalingAvailable(false); self.peers.removeAll()
                 self.running = false; self.pairingCode = ""
                 self.nextNetworkAttempt = Date().addingTimeInterval(2)
@@ -280,7 +274,6 @@ import ForConnectCore
         await start()
     }
     func stop() {
-        messages.stop()
         HostUpdateReadiness.cancelUpdate()
         desiredRunning = false
         UserDefaults.standard.set(false, forKey: "host.enabled")

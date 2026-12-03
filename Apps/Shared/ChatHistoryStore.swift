@@ -93,6 +93,11 @@ struct CodexModelOption: Codable, Identifiable, Equatable, Hashable, Sendable {
     var efforts: [String]
     var defaultEffort: String
     var isDefault: Bool = false
+    var inputModalities: [String]?
+
+    var supportsImageInput: Bool {
+        inputModalities?.contains("image") ?? true
+    }
 
     var shortTitle: String {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,10 +109,88 @@ struct CodexModelOption: Codable, Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+struct CodexAccessConfig: Codable, Equatable, Sendable {
+    struct Profile: Codable, Equatable, Identifiable, Sendable {
+        let id: String
+        let description: String?
+        let allowed: Bool
+    }
+    var selected: String?
+    var approval: String?
+    var profiles: [Profile]
+    var approvals: [String]
+    var namedProfiles: Bool
+
+    static let legacyModes = ["read-only", "workspace-write", "danger-full-access"]
+    static let standardApprovals = ["on-request", "untrusted", "never"]
+
+    static func title(_ value: String?) -> String {
+        switch value {
+        case "read-only", ":read-only": "只读"
+        case "workspace-write", ":workspace": "工作区读写"
+        case "danger-full-access", ":danger-full-access": "完全访问"
+        case "on-request": "按需询问"
+        case "untrusted": "不受信任的操作需审批"
+        case "never": "不请求审批"
+        case "granular": "主机自定义审批策略"
+        default: value ?? "跟随 Codex 默认配置"
+        }
+    }
+}
+
+struct CodexConfigEdit: Codable, Equatable, Sendable {
+    var model: String?
+    var effort: String?
+    var access: String?
+    var approval: String?
+    var collaborationMode: String?
+    var threadScoped: Bool?
+    var expectedVersion: String?
+}
+
+struct ChatApproval: Codable, Equatable, Identifiable {
+    struct DecisionOption: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        var label: String
+        var destructive: Bool = false
+    }
+
+    struct QuestionItem: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        var text: String
+        var choices: [String]
+    }
+
+    var id = UUID()
+    var room: UUID?
+    let title: String
+    let detail: String
+    var decisions: [DecisionOption]? = nil
+    var questions: [QuestionItem]? = nil
+
+    init(
+        id: UUID = UUID(),
+        room: UUID? = nil,
+        title: String,
+        detail: String,
+        decisions: [DecisionOption]? = nil,
+        questions: [QuestionItem]? = nil
+    ) {
+        self.id = id
+        self.room = room
+        self.title = title
+        self.detail = detail
+        self.decisions = decisions
+        self.questions = questions
+    }
+}
+
 struct CodexModelConfigSummary: Codable, Equatable, Sendable {
     var selectedModel: String? = nil
     var selectedEffort: String? = nil
     var availableModels: [CodexModelOption] = []
+    var access: CodexAccessConfig?
+    var version: String?
 
     var effectiveModelOption: CodexModelOption? {
         if let selectedModel, !selectedModel.isEmpty {
@@ -159,6 +242,7 @@ struct CodexModelConfigSummary: Codable, Equatable, Sendable {
 
     static func shortEffortLabel(_ raw: String) -> String {
         switch raw.lowercased() {
+        case "none": return "关闭"
         case "min", "minimal": return "极低"
         case "low": return "低"
         case "medium": return "中"
@@ -172,6 +256,7 @@ struct CodexModelConfigSummary: Codable, Equatable, Sendable {
 
     static func effortLabel(_ raw: String) -> String {
         switch raw.lowercased() {
+        case "none": return "无 · None"
         case "min", "minimal": return "极低 · Minimal"
         case "low": return "低 · Low"
         case "medium": return "中 · Medium"
@@ -348,6 +433,7 @@ struct CachedChatHost: Codable, Equatable {
     var rooms: [CachedRoomSummary] = []
     var selected: UUID?
     var hasCompletedInitialSync: Bool = false
+    var hasSavedSyncSelection = false
     var syncedProjectIDs: Set<String> = []
     var excludedThreadIDs: Set<String> = []
     var pinnedProjectIDs: Set<String> = []
@@ -385,7 +471,7 @@ struct CachedChatHost: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case projects, catalogNodes, rooms, selected
-        case hasCompletedInitialSync, syncedProjectIDs, excludedThreadIDs
+        case hasCompletedInitialSync, hasSavedSyncSelection, syncedProjectIDs, excludedThreadIDs
         case pinnedProjectIDs, pinnedRoomIDs, collapsedProjectIDs, allProjectsCollapsed, voiceConfig, modelConfig
     }
 
@@ -395,7 +481,10 @@ struct CachedChatHost: Codable, Equatable {
         catalogNodes = try c.decodeIfPresent([CatalogProjectNode].self, forKey: .catalogNodes) ?? []
         rooms = try c.decodeIfPresent([CachedRoomSummary].self, forKey: .rooms) ?? []
         selected = try c.decodeIfPresent(UUID.self, forKey: .selected)
-        hasCompletedInitialSync = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedInitialSync) ?? false
+        let completed = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedInitialSync) ?? false
+        let saved = try c.decodeIfPresent(Bool.self, forKey: .hasSavedSyncSelection)
+        hasSavedSyncSelection = saved ?? completed
+        hasCompletedInitialSync = saved != nil && completed
         syncedProjectIDs = try c.decodeIfPresent(Set<String>.self, forKey: .syncedProjectIDs) ?? []
         excludedThreadIDs = try c.decodeIfPresent(Set<String>.self, forKey: .excludedThreadIDs) ?? []
         pinnedProjectIDs = try c.decodeIfPresent(Set<String>.self, forKey: .pinnedProjectIDs) ?? []
@@ -407,7 +496,7 @@ struct CachedChatHost: Codable, Equatable {
     }
 }
 
-final class ChatHistoryStore {
+final class ChatHistoryStore: Sendable {
     private let directory: URL
     private let attachmentsRoot: URL
 

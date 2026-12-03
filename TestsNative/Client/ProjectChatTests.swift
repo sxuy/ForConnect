@@ -5,7 +5,7 @@ import XCTest
     private func makeStore() throws -> ChatHistoryStore {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ProjectChatTests-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        return ChatHistoryStore(directory: dir)
+        return ChatHistoryStore(directory: dir, attachmentsRoot: dir.appendingPathComponent("attachments"))
     }
 
     func testHistoryPagesAreRequestedOnDemandAndCommittedOnlyOnce() throws {
@@ -142,15 +142,21 @@ import XCTest
         let node = CatalogProjectNode(projectID: "p", name: "项目", sessions: sessions)
         chat.receive(ChatPacket(kind: "syncCatalog", catalogNodes: [node], includeAll: true))
         chat.applySyncSelection(projectIDs: ["p"], excludedThreadIDs: [])
+        let config = try XCTUnwrap(sent.last { $0.kind == "modelConfigRead" })
+        chat.receive(ChatPacket(kind: "modelConfigResult", request: config.request, voiceConfig: .init(), modelConfig: .init()))
         for tid in ["a", "b"] {
-            chat.open(project: "p", thread: tid)
             let req = try XCTUnwrap(sent.last { $0.kind == "syncThread" })
             let line = ChatLine(role: "assistant", text: "缓存", codexTurnID: "turn-\(tid)")
             chat.receive(ChatPacket(kind: "threadDelta", room: req.room, lines: [line], thread: tid,
                                     remoteUpdatedAtMs: 1000, syncRequestID: req.request, pagedHistory: true))
         }
+        XCTAssertTrue(chat.hasCompletedInitialSync)
+        chat.open(project: "p", thread: "b")
         let visible = UUID()
         chat.showHistory(visible)
+        let refresh = try XCTUnwrap(sent.last { $0.kind == "syncThread" })
+        chat.receive(ChatPacket(kind: "threadDelta", room: refresh.room, lines: [], thread: "b",
+                                remoteUpdatedAtMs: 1000, syncRequestID: refresh.request, pagedHistory: true))
         var changed = node
         for i in changed.sessions.indices { changed.sessions[i].updatedAtMs += 1000 }
         sent.removeAll()
@@ -215,6 +221,179 @@ import XCTest
             XCTFail("旧版 Host 应立即提示更新")
         } catch { XCTAssertTrue(error.localizedDescription.contains("更新")) }
         XCTAssertEqual(requests.count, 2)
+    }
+
+    func testConfigurationBroadcastWinsOverAnOlderSaveReceiptAndIsScopedToTheHost() async throws {
+        let store = try makeStore()
+        let editor = ProjectChatClient(store: store)
+        let viewer = ProjectChatClient(store: try makeStore())
+        let previous = CodexModelConfigSummary(selectedModel: "a", version: "one")
+        let latest = CodexModelConfigSummary(selectedModel: "b", selectedEffort: "high",
+            access: .init(selected: ":workspace", approval: "on-request",
+                          profiles: [.init(id: ":workspace", description: nil, allowed: true)], approvals: ["on-request"], namedProfiles: true),
+            version: "two")
+        let broadcast = ChatPacket(kind: "modelConfigChanged", modelConfig: latest, configRevision: 9)
+        viewer.bindLocal(hostID: "mac") { _ in }
+        editor.bindLocal(hostID: "mac") { p in
+            guard p.kind == "modelConfigSet" else { return }
+            XCTAssertEqual(p.configEdit?.expectedVersion, "one")
+            editor.receive(broadcast)
+            viewer.receive(broadcast)
+            editor.receive(ChatPacket(kind: "modelConfigResult", request: p.request, modelConfig: previous, configRevision: 8))
+        }
+        editor.receive(ChatPacket(kind: "catalog", supportsModelConfig: true, workspaceTools: true))
+        let result = try await editor.requestModelConfig(edit: .init(access: ":workspace", expectedVersion: "one"))
+        XCTAssertEqual(result, latest)
+        viewer.receive(ChatPacket(kind: "modelConfigChanged", modelConfig: previous, configRevision: 7))
+        XCTAssertEqual(viewer.modelConfig, latest)
+        XCTAssertTrue(viewer.lines.isEmpty)
+        editor.ready = false
+        XCTAssertEqual(editor.modelConfig, latest)
+        do { _ = try await editor.requestModelConfig(); XCTFail("离线写入不能排队") } catch {}
+        editor.bindLocal(hostID: "other-mac") { _ in }
+        XCTAssertNil(editor.modelConfig.selectedModel)
+        editor.bindLocal(hostID: "mac") { _ in }
+        XCTAssertEqual(editor.modelConfig, latest)
+        editor.receive(ChatPacket(kind: "modelConfigChanged", modelConfig: previous, configRevision: 1))
+        XCTAssertEqual(editor.modelConfig, previous)
+        let old = Data(#"{"availableModels":[{"id":"a","displayName":"A","description":"","efforts":[],"defaultEffort":"","isDefault":true}]}"#.utf8)
+        let decoded = try JSONDecoder().decode(CodexModelConfigSummary.self, from: old)
+        XCTAssertNil(decoded.access)
+        XCTAssertTrue(try XCTUnwrap(decoded.effectiveModelOption).supportsImageInput)
+    }
+
+    func testTurnChangesSurviveFragmentationReplayAndLateHistoricalPatches() throws {
+        let client = ProjectChatClient(store: try makeStore())
+        client.bindLocal(hostID: "changes") { _ in }
+        client.open(project: "p", thread: "t")
+        let room = try XCTUnwrap(client.room)
+        let id = ChatLine.deterministicID(threadID: "t", turnID: "turn", sequence: 0, role: "changes")
+        let patch = ChatPatch.preview(String(repeating: "+内容\n", count: 18_000))
+        let line = ChatLine(id: id, role: "changes", text: patch, origin: .host, codexTurnID: "turn", changeRevision: 2)
+        let packet = ChatPacket(kind: "turnChanges", room: room, project: "p", lines: [line], thread: "t")
+        let bytes = try JSONEncoder().encode(packet)
+        XCTAssertGreaterThan(bytes.count, 64 * 1024)
+        let parts = ChatPacketFragment.packets(for: bytes)
+        client.receive(parts[1])
+        XCTAssertTrue(client.lines.isEmpty)
+        for part in parts {
+            let wire = try JSONEncoder().encode(part)
+            XCTAssertLessThan(wire.count, 48 * 1024)
+            client.receive(try JSONDecoder().decode(ChatPacket.self, from: wire))
+        }
+        let older = ChatLine(id: id, role: "changes", text: "早期文件片段", codexTurnID: "turn")
+        client.receive(ChatPacket(kind: "threadDelta", room: room, project: "p", lines: [older], thread: "t"))
+        XCTAssertEqual(client.lines.map(\.text), [patch])
+        var clear = line
+        clear.text = ""; clear.changeRevision = 3
+        client.receive(ChatPacket(kind: "turnChanges", room: room, project: "wrong", lines: [clear], thread: "t"))
+        XCTAssertEqual(client.lines.map(\.text), [patch])
+        client.receive(ChatPacket(kind: "turnChanges", room: room, project: "p", lines: [clear], thread: "t"))
+        client.receive(packet)
+        XCTAssertEqual(client.lines.map(\.text), [""])
+        XCTAssertEqual(client.lines.first?.changeRevision, 3)
+    }
+
+    func testGitRepliesAndApprovalAnswersStayWithTheirRoom() async throws {
+        let client = ProjectChatClient(store: try makeStore())
+        var answers = [ChatPacket]()
+        client.bindLocal(hostID: "git") { p in
+            if p.kind == "approvalAnswer" { answers.append(p) }
+            if p.kind == "gitOperation" {
+                client.receive(ChatPacket(kind: "gitResult", request: p.request, room: UUID(), project: p.project, gitResult: .init(diff: "other room")))
+            }
+        }
+        client.open(project: "p")
+        let scope = try XCTUnwrap(client.workspaceScope)
+        client.receive(ChatPacket(kind: "catalog", workspaceTools: true))
+        do { _ = try await client.requestGit(.init(action: .status), in: scope); XCTFail("应丢弃其他房间的结果") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("聊天室")) }
+        let prompt = ChatApproval(room: scope.room, title: "审批", detail: "在项目根目录运行测试")
+        client.receive(ChatPacket(kind: "approvalRequest", approval: prompt))
+        client.answerApproval(prompt, accepted: true)
+        XCTAssertEqual(answers.first?.request, prompt.id)
+        client.open(project: "other")
+        client.answerApproval(prompt, accepted: true)
+        XCTAssertEqual(answers.count, 1)
+        client.ready = false
+        XCTAssertTrue(client.approvals.isEmpty)
+    }
+
+    func testSyncedAttachmentKeepsLocalCopiesAfterLiveDeliveryAndHistoryReplay() async throws {
+        let client = ProjectChatClient(store: try makeStore())
+        client.bindLocal(hostID: "attachments") { _ in }
+        client.open(project: "p", thread: "t")
+        let scope = try XCTUnwrap(client.workspaceScope)
+        let id = UUID()
+        let meta = ChatAttachmentMeta(kind: "file", names: ["note.txt"], totalBytes: 3, transferID: id)
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: source) }
+        try Data("abc".utf8).write(to: source)
+        let line = ChatLine(id: id, role: "user", text: "看附件", attachment: meta, origin: .host, codexTurnID: "turn")
+        let delivery = ChatPacket(kind: "lines", room: scope.room, project: scope.project, lines: [line], thread: "t")
+        client.receive(delivery)
+        await client.cacheAttachment([source], message: id, in: scope)
+        client.receive(delivery)
+        client.receive(ChatPacket(kind: "threadDelta", room: scope.room, project: scope.project, lines: [line], thread: "t"))
+        XCTAssertEqual(client.lines.count, 1)
+        let stored = try XCTUnwrap(client.lines.first?.attachment?.localFiles?.first)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(client.attachmentFileURL(stored))), Data("abc".utf8))
+        XCTAssertTrue(SyncedUserContent(line).badges.isEmpty)
+        let reference = ChatAttachmentReference(room: scope.room, message: id)
+        let frame = FileChannelFrame.control(.pullChatAttachment(id: UUID(), reference: reference))
+        XCTAssertEqual(try FileChannelWire.decode(FileChannelWire.encode(frame)), frame)
+    }
+
+    func testAttachmentBytesCanBeRetrievedOverASeparateWebRTCChannel() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("附件.txt")
+        let payload = Data(String(repeating: "内容\n", count: 18_000).utf8)
+        try payload.write(to: source)
+        let client = FileTransferEngine(initiator: true, iceServers: [])
+        let host = FileTransferEngine(connectionID: client.connectionID, initiator: false, iceServers: [])
+        defer { client.close(); host.close() }
+        client.onSignal = { host.receiveSignal($0) }
+        host.onSignal = { client.receiveSignal($0) }
+        client.startOffer()
+        try await client.waitUntilOpen(timeoutSeconds: 12)
+        let reference = ChatAttachmentReference(room: UUID(), message: UUID())
+        var installed = [URL]()
+        let purpose = FileTransferPurposeWire.chat(requestID: reference.message, roomID: reference.room, project: "p", thread: "t", caption: "请查看")
+        host.onInstallInbound = { _, urls, value in
+            XCTAssertEqual(value, purpose)
+            installed = try FileChannelWire.saveUniqueFiles(urls, in: root.appendingPathComponent("mac"))
+            return installed
+        }
+        _ = try await client.sendFiles([source], purpose: purpose)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(installed.first)), payload)
+        let pulled = expectation(description: "取回相同内容")
+        let pullID = UUID()
+        client.onInstallInbound = { id, urls, value in
+            XCTAssertEqual(id, pullID)
+            XCTAssertEqual(value, .downloads)
+            let local = try FileChannelWire.saveUniqueFiles(urls, in: root.appendingPathComponent("phone"))
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(local.first)), payload)
+            return local
+        }
+        host.onPullAttachment = { id, requested in
+            XCTAssertEqual(requested, reference)
+            Task {
+                do { _ = try await host.sendFiles(installed, transferID: id, purpose: .downloads) }
+                catch { XCTFail(error.localizedDescription) }
+                pulled.fulfill()
+            }
+        }
+        try client.requestRemoteSelection(pullID, attachment: reference)
+        await fulfillment(of: [pulled], timeout: 12)
+    }
+
+    func testFileChannelOpenWaitEndsOnTimeout() async {
+        let channel = FileTransferEngine(initiator: false, iceServers: [])
+        defer { channel.close() }
+        do { try await channel.waitUntilOpen(timeoutSeconds: 0.05); XCTFail("离线等待应当超时") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("超时")) }
     }
 
     func testOpenSyncDedupAndScopedCall() {
@@ -634,6 +813,24 @@ import XCTest
         XCTAssertTrue(client.showSyncSelectionSheet)
 
         client.applySyncSelection(projectIDs: ["proj-a"], excludedThreadIDs: ["t-2"])
+        XCTAssertTrue(client.showSyncSelectionSheet)
+        XCTAssertFalse(client.hasCompletedInitialSync)
+        let config = try XCTUnwrap(sent.last { $0.kind == "modelConfigRead" })
+        client.receive(ChatPacket(kind: "modelConfigResult", request: config.request, voiceConfig: .init(), modelConfig: .init()))
+        let head = try XCTUnwrap(sent.last { $0.kind == "syncThread" })
+        XCTAssertEqual(head.thread, "t-1")
+        let newest = ChatLine(role: "assistant", text: "最新消息")
+        let cursor = ChatHistoryCursor(turn: "previous", role: "user", sequence: 0)
+        client.receive(ChatPacket(kind: "threadDelta", room: head.room, lines: [newest], thread: head.thread,
+                                  syncRequestID: head.request, pagedHistory: true, historyCursor: cursor))
+        XCTAssertFalse(try XCTUnwrap(store.host("host-sync")).hasCompletedInitialSync)
+        let older = try XCTUnwrap(sent.last { $0.kind == "syncThread" })
+        XCTAssertEqual(older.historyCursor, cursor)
+        let first = ChatLine(role: "user", text: "较早消息", date: .distantPast)
+        client.receive(ChatPacket(kind: "threadDelta", room: older.room, lines: [first], thread: older.thread,
+                                  syncRequestID: older.request, pagedHistory: true))
+        XCTAssertTrue(try XCTUnwrap(store.host("host-sync")).hasCompletedInitialSync)
+        XCTAssertEqual(try store.room(XCTUnwrap(head.room), host: "host-sync")?.lines.map(\.id), [first.id, newest.id])
         XCTAssertFalse(client.showSyncSelectionSheet)
         XCTAssertEqual(client.projectGroups.map(\.projectID), ["proj-a"])
         XCTAssertEqual(client.projectGroups.first?.sessions.compactMap(\.threadID), ["t-1"])
@@ -651,16 +848,106 @@ import XCTest
         XCTAssertEqual(threads, ["t-1", "t-4"])
     }
 
+    func testFirstSyncRestoresEveryPageAndConfigurationOffline() throws {
+        let store = try makeStore()
+        let client = ProjectChatClient(store: store)
+        var sent: [ChatPacket] = []
+        client.bindLocal(hostID: "bootstrap") { sent.append($0) }
+        let node = CatalogProjectNode(projectID: "p", name: "项目", sessions: [
+            CatalogSessionSummary(threadID: "t", title: "历史", updatedAtMs: 1000)
+        ])
+        client.receive(ChatPacket(kind: "syncCatalog", catalogNodes: [node], includeAll: true))
+        client.applySyncSelection(projectIDs: ["p"], excludedThreadIDs: [])
+        let config = try XCTUnwrap(sent.last)
+        let voice = VoiceConfigSummary(mode: .thirdPartyRealtime, configured: true, providerName: "测试配置")
+        let model = CodexModelConfigSummary(selectedModel: "test-model")
+        client.receive(ChatPacket(kind: "modelConfigResult", request: config.request, voiceConfig: voice, modelConfig: model))
+        let all = (0..<45).map { index in
+            ChatLine(role: "assistant", text: String(index), date: Date(timeIntervalSince1970: Double(index)),
+                     codexTurnID: "turn", turnSequence: index)
+        }
+        for range in [25..<45, 5..<25, 0..<5] {
+            let page = try XCTUnwrap(sent.last)
+            XCTAssertFalse(client.hasCompletedInitialSync)
+            let cursor = range.lowerBound == 0 ? nil : ChatHistoryCursor(turn: "turn", role: "assistant", sequence: range.lowerBound - 1)
+            client.receive(ChatPacket(kind: "threadDelta", room: page.room, lines: Array(all[range]), thread: "t",
+                                      syncRequestID: page.request, pagedHistory: true, historyCursor: cursor))
+        }
+        let offline = ProjectChatClient(store: store)
+        offline.activateLocalStorage(hostID: "bootstrap")
+        XCTAssertTrue(offline.hasCompletedInitialSync)
+        XCTAssertEqual(offline.modelConfig, model)
+        XCTAssertEqual(offline.voiceConfig, voice)
+        offline.loadOlderHistory()
+        offline.loadOlderHistory()
+        XCTAssertEqual(offline.lines.map(\.id), all.map(\.id))
+    }
+
+    func testInterruptedBootstrapKeepsSelectionAndRejectsLatePages() throws {
+        let store = try makeStore()
+        let client = ProjectChatClient(store: store)
+        var sent: [ChatPacket] = []
+        client.bindLocal(hostID: "interrupted") { sent.append($0) }
+        let node = CatalogProjectNode(projectID: "p", name: "项目", sessions: [
+            CatalogSessionSummary(threadID: "thread", title: "会话", updatedAtMs: 1000)
+        ])
+        client.receive(ChatPacket(kind: "syncCatalog", catalogNodes: [node], includeAll: true))
+        client.applySyncSelection(projectIDs: ["p"], excludedThreadIDs: [])
+        let config = try XCTUnwrap(sent.last)
+        client.receive(ChatPacket(kind: "modelConfigResult", request: config.request, voiceConfig: .init(), modelConfig: .init()))
+        let page = try XCTUnwrap(sent.last)
+        client.ready = false
+        client.receive(ChatPacket(kind: "threadDelta", room: page.room, lines: [], thread: page.thread,
+                                  syncRequestID: page.request, pagedHistory: true))
+        XCTAssertTrue(client.showSyncSelectionSheet)
+        XCTAssertNotNil(client.initialSyncError)
+        XCTAssertNil(client.initialSyncProgress)
+        let saved = try XCTUnwrap(store.host("interrupted"))
+        XCTAssertFalse(saved.hasCompletedInitialSync)
+        XCTAssertTrue(saved.hasSavedSyncSelection)
+        XCTAssertEqual(saved.syncedProjectIDs, ["p"])
+        client.ready = true
+        client.receive(ChatPacket(kind: "syncCatalog", catalogNodes: [node], includeAll: true))
+        client.applySyncSelection(projectIDs: ["p"], excludedThreadIDs: [])
+        let retry = try XCTUnwrap(sent.last)
+        client.receive(ChatPacket(kind: "modelConfigResult", request: retry.request, voiceConfig: .init(), modelConfig: .init()))
+        let current = try XCTUnwrap(sent.last)
+        client.receive(ChatPacket(kind: "threadDelta", room: page.room, lines: [], thread: page.thread,
+                                  syncRequestID: page.request, pagedHistory: true))
+        XCTAssertFalse(client.hasCompletedInitialSync)
+        client.receive(ChatPacket(kind: "threadDelta", room: current.room, lines: [], thread: current.thread,
+                                  syncRequestID: current.request, pagedHistory: true))
+        XCTAssertTrue(client.hasCompletedInitialSync)
+    }
+
+    func testLegacyCatalogOnlySyncRestoresSelectionForBootstrap() throws {
+        let data = Data(#"{"hasCompletedInitialSync":true,"syncedProjectIDs":["p"],"excludedThreadIDs":["skip"]}"#.utf8)
+        let cache = try JSONDecoder().decode(CachedChatHost.self, from: data)
+        XCTAssertFalse(cache.hasCompletedInitialSync)
+        XCTAssertTrue(cache.hasSavedSyncSelection)
+        XCTAssertEqual(cache.syncedProjectIDs, ["p"])
+        XCTAssertEqual(cache.excludedThreadIDs, ["skip"])
+    }
+
     func testPinsSurviveReloadAndRestoreCatalogAndActivityOrder() throws {
         let store = try makeStore()
         let client = ProjectChatClient(store: store)
         client.activateLocalStorage(hostID: "test-host")
+        var sent: [ChatPacket] = []
+        client.bindLocal(hostID: "test-host") { sent.append($0) }
         let older = CatalogSessionSummary(threadID: "old", title: "Older", updatedAtMs: 1000)
         let newer = CatalogSessionSummary(threadID: "new", title: "Newer", updatedAtMs: 2000)
         let z = CatalogProjectNode(projectID: "z", name: "Z", sessions: [])
         let a = CatalogProjectNode(projectID: "a", name: "A", sessions: [older, newer])
         client.receive(ChatPacket(kind: "syncCatalog", catalogNodes: [z, a], includeAll: true))
         client.applySyncSelection(projectIDs: ["a", "z"], excludedThreadIDs: [])
+        let config = try XCTUnwrap(sent.last { $0.kind == "modelConfigRead" })
+        client.receive(ChatPacket(kind: "modelConfigResult", request: config.request, voiceConfig: .init(), modelConfig: .init()))
+        for _ in 0..<2 {
+            let page = try XCTUnwrap(sent.last { $0.kind == "syncThread" })
+            client.receive(ChatPacket(kind: "threadDelta", room: page.room, lines: [], thread: page.thread,
+                                      syncRequestID: page.request, pagedHistory: true))
+        }
         XCTAssertEqual(client.projectGroups.map(\.id), ["z", "a"])
         XCTAssertEqual(client.projectGroups.last?.sessions.compactMap(\.threadID), ["new", "old"])
         let room = try XCTUnwrap(client.projectGroups.last?.sessions.last?.id)
@@ -751,5 +1038,213 @@ import XCTest
         XCTAssertTrue(sent.filter { $0.kind == "dial" }.isEmpty)
         XCTAssertNil(client.callID)
         XCTAssertTrue(client.showVoiceSetupGuide)
+    }
+
+    func testStreamDeltasMergeIntoSingleAssistantLineAndReplaceWithFinalLine() throws {
+        let client = ProjectChatClient()
+        client.ready = true
+        client.localSend = { _ in }
+        client.receive(ChatPacket(kind: "catalog", choices: [.init(id: "proj-a", name: "Alpha")], supportsLiveStream: true))
+        client.open(project: "proj-a")
+        let roomID = try XCTUnwrap(client.room)
+
+        client.receive(ChatPacket(
+            kind: "streamDelta",
+            room: roomID,
+            project: "proj-a",
+            thread: "th-live",
+            turnID: "turn-1",
+            streamDelta: ChatStreamDeltaPayload(turnID: "turn-1", itemID: "item-msg-1", seq: 1, target: .finalMessage, delta: "你好，")
+        ))
+        client.receive(ChatPacket(
+            kind: "streamDelta",
+            room: roomID,
+            project: "proj-a",
+            thread: "th-live",
+            turnID: "turn-1",
+            streamDelta: ChatStreamDeltaPayload(turnID: "turn-1", itemID: "item-msg-1", seq: 2, target: .finalMessage, delta: "世界！")
+        ))
+        let streamingAssistants = client.lines.filter { $0.role == "assistant" }
+        XCTAssertEqual(streamingAssistants.count, 1)
+        XCTAssertEqual(streamingAssistants.first?.text, "你好，世界！")
+        XCTAssertEqual(streamingAssistants.first?.isStreaming, true)
+
+        let finalLine = ChatLine(
+            id: ChatLine.deterministicID(threadID: "th-live", turnID: "turn-1", sequence: 1, role: "assistant"),
+            role: "assistant",
+            text: "你好，世界！（终稿）",
+            origin: .host,
+            codexTurnID: "turn-1",
+            turnSequence: 1,
+            codexItemID: "item-msg-1",
+            isStreaming: false
+        )
+        client.receive(ChatPacket(kind: "lines", room: roomID, project: "proj-a", lines: [finalLine], thread: "th-live", turnID: "turn-1"))
+        let finalAssistants = client.lines.filter { $0.role == "assistant" }
+        XCTAssertEqual(finalAssistants.count, 1)
+        XCTAssertEqual(finalAssistants.first?.text, "你好，世界！（终稿）")
+        XCTAssertEqual(finalAssistants.first?.isStreaming, false)
+    }
+
+    func testTraceAutoCollapsesAfterFinalAnswerAndPreservesManualExpansion() throws {
+        let client = ProjectChatClient()
+        client.ready = true
+        client.localSend = { _ in }
+        client.receive(ChatPacket(kind: "catalog", choices: [.init(id: "proj-a", name: "Alpha")], supportsLiveStream: true))
+        client.open(project: "proj-a")
+        let roomID = try XCTUnwrap(client.room)
+
+        client.receive(ChatPacket(
+            kind: "streamDelta",
+            room: roomID,
+            project: "proj-a",
+            thread: "th-trace",
+            turnID: "turn-trace-1",
+            streamDelta: ChatStreamDeltaPayload(turnID: "turn-trace-1", itemID: "r1", seq: 1, target: .reasoningSummary, delta: "正在分析文件结构")
+        ))
+        let runningTrace = try XCTUnwrap(client.lines.first(where: { $0.role == "trace" })?.turnTrace)
+        XCTAssertFalse(runningTrace.collapsedByDefault)
+
+        client.receive(ChatPacket(
+            kind: "streamDelta",
+            room: roomID,
+            project: "proj-a",
+            thread: "th-trace",
+            turnID: "turn-trace-1",
+            streamDelta: ChatStreamDeltaPayload(turnID: "turn-trace-1", itemID: "msg-1", seq: 2, target: .finalMessage, delta: "已完成分析。")
+        ))
+        let collapsedTrace = try XCTUnwrap(client.lines.first(where: { $0.role == "trace" })?.turnTrace)
+        XCTAssertTrue(collapsedTrace.collapsedByDefault)
+
+        // User manually expands the collapsed trace.
+        client.toggleTraceExpansion(turnID: collapsedTrace.turnID, trace: collapsedTrace)
+        XCTAssertEqual(client.traceManualExpansion[collapsedTrace.turnID], true)
+
+        // Subsequent traceUpdated packets must not reset manual expansion.
+        var updatedTrace = collapsedTrace
+        updatedTrace.markCompleted(status: .completed, completedAtMs: 1_700_000_999_000)
+        client.receive(ChatPacket(kind: "traceUpdated", room: roomID, project: "proj-a", thread: "th-trace", turnID: "turn-trace-1", turnTrace: updatedTrace))
+        XCTAssertEqual(client.traceManualExpansion[collapsedTrace.turnID], true)
+        XCTAssertEqual(client.lines.first(where: { $0.role == "trace" })?.turnTrace?.turnStatus, .completed)
+    }
+
+    func testCodexItemNormalizerCoversReasoningCommandCommentaryAndFinalMessage() {
+        let reasoningRaw: [String: Any] = [
+            "type": "reasoning",
+            "id": "r-1",
+            "summary_text": ["检查 Swift 依赖", "定位编译错误"]
+        ]
+        if case .traceStep(let step) = CodexItemNormalizer.normalize(reasoningRaw).kind {
+            XCTAssertEqual(step.kind, .reasoning)
+            XCTAssertEqual(step.title, "检查 Swift 依赖")
+            XCTAssertTrue(step.detail.contains("定位编译错误"))
+        } else {
+            XCTFail("Expected reasoning traceStep")
+        }
+
+        let cmdRaw: [String: Any] = [
+            "type": "commandExecution",
+            "id": "c-1",
+            "command": "swift test",
+            "cwd": "/tmp/repo",
+            "aggregatedOutput": "All tests passed",
+            "exitCode": 0,
+            "status": "completed"
+        ]
+        if case .traceStep(let step) = CodexItemNormalizer.normalize(cmdRaw).kind {
+            XCTAssertEqual(step.kind, .commandExecution)
+            XCTAssertEqual(step.status, .completed)
+            XCTAssertEqual(step.exitCode, 0)
+            XCTAssertEqual(step.cwd, "/tmp/repo")
+        } else {
+            XCTFail("Expected commandExecution traceStep")
+        }
+
+        let commentaryRaw: [String: Any] = [
+            "type": "agentMessage",
+            "id": "m-commentary",
+            "phase": "commentary",
+            "text": "先检查单元测试"
+        ]
+        if case .traceStep(let step) = CodexItemNormalizer.normalize(commentaryRaw).kind {
+            XCTAssertEqual(step.kind, .commentary)
+            XCTAssertEqual(step.detail, "先检查单元测试")
+        } else {
+            XCTFail("Expected commentary traceStep")
+        }
+
+        let finalRaw: [String: Any] = [
+            "type": "agentMessage",
+            "id": "m-final",
+            "phase": "final_answer",
+            "text": "修复已完成。"
+        ]
+        if case .finalAssistantMessage(let id, let text) = CodexItemNormalizer.normalize(finalRaw).kind {
+            XCTAssertEqual(id, "m-final")
+            XCTAssertEqual(text, "修复已完成。")
+        } else {
+            XCTFail("Expected finalAssistantMessage")
+        }
+    }
+
+    func testQueueUpdatedAndThreadForkedRebindRoomThread() throws {
+        let client = ProjectChatClient()
+        client.ready = true
+        client.localSend = { _ in }
+        client.receive(ChatPacket(kind: "catalog", choices: [.init(id: "proj-a", name: "Alpha")], supportsLiveStream: true))
+        client.open(project: "proj-a")
+        let roomID = try XCTUnwrap(client.room)
+        client.receive(ChatPacket(kind: "opened", room: roomID, project: "proj-a", text: "Alpha", thread: "th-old"))
+
+        let queued = [ChatQueuedSubmissionItem(id: "q-1", clientMessageID: "c-1", text: "补一下测试")]
+        client.receive(ChatPacket(kind: "queueUpdated", room: roomID, project: "proj-a", thread: "th-old", queueItems: queued))
+        XCTAssertEqual(client.currentQueuedItems, queued)
+
+        client.receive(ChatPacket(kind: "threadForked", room: roomID, project: "proj-a", text: "桌面会话已暂停，已无缝分叉继续", thread: "th-new"))
+        XCTAssertEqual(client.thread, "th-new")
+        XCTAssertEqual(client.toast, "桌面会话已暂停，已无缝分叉继续")
+    }
+
+    func testInlineReviewCommentBuildPromptFormat() {
+        let comments = [
+            ChatInlineReviewComment(filePath: "Apps/Host/HostCodexBroker.swift", startLine: 42, endLine: 42, snippet: "let timeout = 10", comment: "改成常量配置"),
+            ChatInlineReviewComment(filePath: "Apps/Shared/ChatGitView.swift", startLine: 100, endLine: 105, snippet: "", comment: "补一个空状态提示")
+        ]
+        let prompt = ChatInlineReviewComment.buildReviewPrompt(comments)
+        XCTAssertTrue(prompt.contains("1. `Apps/Host/HostCodexBroker.swift` (L42)"))
+        XCTAssertTrue(prompt.contains("意见：改成常量配置"))
+        XCTAssertTrue(prompt.contains("let timeout = 10"))
+        XCTAssertTrue(prompt.contains("2. `Apps/Shared/ChatGitView.swift` (L100-L105)"))
+        XCTAssertTrue(prompt.contains("意见：补一个空状态提示"))
+    }
+
+    func testDecisionApprovalAnswerSendsApprovalDecisionField() throws {
+        let client = ProjectChatClient()
+        var sent: [ChatPacket] = []
+        client.ready = true
+        client.localSend = { sent.append($0) }
+        client.receive(ChatPacket(kind: "catalog", choices: [.init(id: "proj-a", name: "Alpha")]))
+        client.open(project: "proj-a")
+        let roomID = try XCTUnwrap(client.room)
+
+        let approval = ChatApproval(
+            room: roomID,
+            title: "执行命令审批",
+            detail: "$ swift test",
+            decisions: [
+                .init(id: "accept", label: "本次允许"),
+                .init(id: "acceptForSession", label: "本会话允许"),
+                .init(id: "decline", label: "拒绝", destructive: true)
+            ]
+        )
+        client.receive(ChatPacket(kind: "approvalRequest", room: roomID, approval: approval))
+        XCTAssertEqual(client.approvals.count, 1)
+
+        client.answerApproval(approval, decision: "acceptForSession", accepted: true)
+        let answerPacket = try XCTUnwrap(sent.last(where: { $0.kind == "approvalAnswer" }))
+        XCTAssertEqual(answerPacket.request, approval.id)
+        XCTAssertEqual(answerPacket.approvalDecision, "acceptForSession")
+        XCTAssertEqual(answerPacket.accepted, true)
+        XCTAssertTrue(client.approvals.isEmpty)
     }
 }

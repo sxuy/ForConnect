@@ -220,6 +220,7 @@ struct ChatAttachmentSheet: View {
     private var filesContent: some View {
         List {
             Section {
+                TextField("给 Codex 的附言（可选）", text: $caption, axis: .vertical)
                 Button {
                     showDocumentImporter = true
                 } label: {
@@ -233,7 +234,7 @@ struct ChatAttachmentSheet: View {
                             Text("从「文件」选择并发送")
                                 .foregroundStyle(.primary)
                                 .fontWeight(.medium)
-                            Text("经独立高速数据通道保存到 Mac ~/Downloads/ForConnect")
+                            Text("保存到 Mac 并附到当前聊天，普通文件以路径交给 Codex")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

@@ -664,7 +664,9 @@ struct SyncSelectionSheet: View {
                 if nodes.isEmpty {
                     Section {
                         HStack(spacing: 10) {
-                            if chat.ready {
+                            if chat.receivedFullCatalog {
+                                Text("Mac 上暂无可同步的项目。").foregroundStyle(.secondary)
+                            } else if chat.ready {
                                 ProgressView()
                                 Text("正在从 Mac 读取 Codex 项目与会话目录…")
                                     .foregroundStyle(.secondary)
@@ -698,6 +700,21 @@ struct SyncSelectionSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .disabled(chat.initialSyncProgress != nil)
+            .overlay {
+                if let progress = chat.initialSyncProgress {
+                    VStack(spacing: 16) {
+                        ProgressView()
+                        Text(progress).font(.headline)
+                        Text("请保持当前页面打开，所选会话的历史和配置将保存到本机。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                }
+            }
             .navigationTitle(chat.isInitialSyncSelection ? "选择同步项目与会话" : "管理同步范围")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -712,13 +729,20 @@ struct SyncSelectionSheet: View {
                             projectIDs: selectedProjects,
                             excludedThreadIDs: excludedThreads
                         )
-                        dismiss()
                     }
                     .fontWeight(.semibold)
+                    .disabled(chat.initialSyncProgress != nil || (!chat.hasCompletedInitialSync && (!chat.ready || !chat.receivedFullCatalog)))
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Text("已勾选项目后续在 Mac 新建的会话会自动追新；新项目需在此手动勾选。")
+                if let error = chat.initialSyncError {
+                    VStack {
+                        Text(error).foregroundStyle(.red)
+                        Button("重新获取目录") { chat.requestSyncCatalog(includeAll: true) }
+                            .disabled(!chat.ready)
+                    }.padding()
+                } else if chat.initialSyncProgress == nil {
+                    Text("已勾选项目后续在 Mac 新建的会话会自动追新；新项目需在此手动勾选。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -726,18 +750,21 @@ struct SyncSelectionSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(.bar)
+                }
             }
             .onAppear { seedSelectionIfNeeded() }
             .onChange(of: nodes.map(\.projectID)) { _, _ in seedSelectionIfNeeded() }
+            .onChange(of: chat.receivedFullCatalog) { _, _ in seedSelectionIfNeeded() }
         }
-        .interactiveDismissDisabled(chat.isInitialSyncSelection && !nodes.isEmpty)
+        .interactiveDismissDisabled(chat.initialSyncProgress != nil || (chat.isInitialSyncSelection && chat.initialSyncError == nil && !nodes.isEmpty))
     }
 
     private func seedSelectionIfNeeded() {
         guard !nodes.isEmpty, !didSeedSelection else { return }
+        guard chat.hasCompletedInitialSync || chat.receivedFullCatalog else { return }
         didSeedSelection = true
-        if chat.hasCompletedInitialSync {
-            selectedProjects = chat.syncedProjectIDs
+        if chat.hasSavedSyncSelection {
+            selectedProjects = chat.syncedProjectIDs.intersection(nodes.map(\.projectID))
             excludedThreads = chat.excludedThreadIDs
         } else {
             selectedProjects = Set(nodes.map(\.projectID))
@@ -892,7 +919,7 @@ struct VoiceSetupGuideSheet: View {
 
                 Section("如何在 Mac 上修改配置") {
                     Label("第 1 步：在「\(hostName)」打开 ForConnection Host 应用", systemImage: "1.circle.fill")
-                    Label("第 2 步：进入左侧「消息调度」→「项目电话」分区", systemImage: "2.circle.fill")
+                    Label("第 2 步：进入左侧「项目与语音」→「项目电话」分区", systemImage: "2.circle.fill")
                     Label("第 3 步：选择「Codex 订阅语音额度」或「第三方语音 API」并保存密钥，手机端会自动同步最新状态", systemImage: "3.circle.fill")
                 }
 

@@ -37,7 +37,6 @@ struct RelayCredentials: Codable {
     private var pendingPing: Date?
     private var lastICERequest = Date.distantPast
     private var waitingForHostApproval = false
-    private(set) var supportsIM = false
     private(set) var ready = false
     var keepsConnection: Bool { running }
     private(set) var ice: [RelayICE] = []
@@ -132,7 +131,6 @@ struct RelayCredentials: Codable {
                 expected.hardwareModel = incoming.device?.hardwareModel
                 guard incoming.device == expected else { throw ConnectionFault.untrustedDevice }
                 prepareICE(incoming.ice ?? [], connection: connection)
-                supportsIM = incoming.counts?["imVersion"] == 1
                 onDiagnostic?("controlAuthenticated")
                 waitingForHostApproval = false
                 ready = true; readySince = Date(); credentials.enrollment = nil; onState?("服务器已连接"); onReady?()
