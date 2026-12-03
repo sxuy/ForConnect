@@ -6,6 +6,12 @@ on:
 permissions:
   contents: read
 jobs:
+  public-scope:
+    name: 公开提交范围
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: .githooks/pre-commit
   gateway:
     name: Go 网关
     runs-on: ubuntu-latest

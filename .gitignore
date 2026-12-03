@@ -3,6 +3,15 @@
 .swiftpm/
 DerivedData/
 build/
+*.xcodeproj/
+*.xcworkspace/
+*.xcresult/
+*.xctestrun
+*.app/
+*.pkg
+*.dmg
+ExportOptions*.plist
+/.local/
 xcuserdata/
 *.xcuserstate
 Config/*.local.xcconfig

@@ -1,2 +1,4 @@
+CURRENT_PROJECT_VERSION = 1
+#include? "Version.local.xcconfig"
 #include? "Signing.local.xcconfig"
 #include? "Service.local.xcconfig"

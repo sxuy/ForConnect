@@ -40,6 +40,13 @@ import ForConnectCore
     @Published var launchOnLogin = false
     let display = VirtualDisplayBridge()
     @Published var serviceAddress = UserDefaults.standard.string(forKey: "gateway.address") ?? ShortPairing.service?.absoluteString ?? ""
+    var gatewayURL: URL? {
+        let address = serviceAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: address), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
+        return url
+    }
     @Published var bootstrapToken = ""
     @Published var registrationDeviceID = ""
     private var service: DesktopHostService?
@@ -161,9 +168,8 @@ import ForConnectCore
     func requestInputPermission() { PermissionGuide.shared.show(screen: false, model: self); refreshPermissions() }
     func openPrivacySettings() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) }
     func start() async {
-        guard let url = URL(string: serviceAddress), url.scheme == "https", url.host != nil,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
-            error = "请输入 HTTPS 服务地址。"
+        guard let url = gatewayURL else {
+            error = "请输入完整的 HTTPS 网关地址，去掉账号、密码、查询参数和片段。"
             return
         }
         UserDefaults.standard.set(url.absoluteString, forKey: "gateway.address")

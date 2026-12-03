@@ -2,5 +2,5 @@
 // Alternatively select the Team directly in Xcode Signing & Capabilities.
 DEVELOPMENT_TEAM = YOUR_TEAM_ID
 CODE_SIGN_STYLE = Automatic
-// Change each app's PRODUCT_BUNDLE_IDENTIFIER in project.yml if necessary.
+// Set personal bundle identifiers in the locally generated Xcode project.
 // Do not set one shared PRODUCT_BUNDLE_IDENTIFIER here: the apps must differ.

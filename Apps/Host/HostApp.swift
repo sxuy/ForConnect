@@ -105,7 +105,7 @@ private enum HostWindowID {
             HostMainWindow(model: model, navigation: navigation)
         }
         .windowToolbarStyle(.unified(showsTitle: true))
-        .defaultLaunchBehavior(.suppressed)
+        .defaultLaunchBehavior(model.gatewayURL == nil ? .presented : .suppressed)
         .restorationBehavior(.disabled)
         .windowManagerRole(.principal)
         .windowResizability(.contentMinSize)
@@ -206,6 +206,9 @@ private struct HostMenu: View {
         Button("显示配对码…") { show(.pairing) }
             .disabled(!model.running)
         Button("打开 ForConnect Host…") { show(.overview) }
+        if model.gatewayURL == nil {
+            Button("添加服务地址…") { show(.overview) }
+        }
         Divider()
         Button("恢复本机显示器") { model.restoreDisplays() }
             .keyboardShortcut(.escape, modifiers: [.command, .option, .control])
@@ -243,6 +246,18 @@ private struct HostMainWindow: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
+                    SettingsLink {
+                        Label("设置", systemImage: "gearshape")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
         } detail: {
             switch navigation.pane ?? .overview {
@@ -272,6 +287,9 @@ private struct HostOverviewView: View {
     var body: some View {
         let summary = HostStateSummary(model)
         Form {
+            if model.gatewayURL == nil {
+                Section("首次连接") { HostGatewaySetup(model: model) }
+            }
             Section {
                 HStack(spacing: 14) {
                     Image(systemName: DeviceIcon.symbol(for: DeviceIcon.localModel))
@@ -291,11 +309,12 @@ private struct HostOverviewView: View {
                     Spacer()
                     Toggle("远程访问", isOn: remoteAccessBinding(model))
                         .toggleStyle(.switch)
+                        .disabled(model.gatewayURL == nil)
                         .labelsHidden()
                         .help(model.desiredRunning ? "关闭后，已授权设备将无法连接这台 Mac" : "开启后，已授权设备可以连接这台 Mac")
                 }
                 .padding(.vertical, 6)
-                if let error = model.error {
+                if model.gatewayURL != nil, let error = model.error {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .font(.callout)
@@ -352,7 +371,11 @@ struct HostPairingPane: View {
     private var pairingDigits: String? { ShortPairing.code(from: model.pairingCode) }
     var body: some View {
         Group {
-            if !model.running {
+            if model.gatewayURL == nil && !model.running {
+                HostGatewaySetup(model: model)
+                    .padding()
+                    .frame(maxWidth: 420)
+            } else if !model.running {
                 ContentUnavailableView {
                     Label(model.desiredRunning ? "正在连接服务" : "远程访问已关闭", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                 } description: {
@@ -630,17 +653,52 @@ private struct HostGeneralSettings: View {
     }
 }
 
+private struct HostGatewaySetup: View {
+    @ObservedObject var model: HostModel
+    @State private var address = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("添加服务地址", systemImage: "network").font(.headline)
+            Text("向管理员索取 ForConnect 网关的 HTTPS 地址，或填写你自己部署的网关地址。Mac 和移动端需要使用同一个网关。")
+                .font(.callout)
+            TextField("https://connect.example.com", text: $address)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("服务地址")
+                .onSubmit { connect() }
+            Button("保存并开启远程访问") { connect() }
+                .buttonStyle(.borderedProminent)
+                .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let error = model.error {
+                Text(error).foregroundStyle(.orange)
+            }
+            Text("连接成功后，打开「配对新设备」，用 iPhone 或 iPad 扫码。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { address = model.serviceAddress }
+    }
+
+    private func connect() {
+        model.serviceAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { await model.start() }
+    }
+}
+
 private struct HostConnectionSettings: View {
     @ObservedObject var model: HostModel
     var body: some View {
         Form {
             Section {
-                TextField("服务地址", text: $model.serviceAddress)
+                TextField("服务地址", text: $model.serviceAddress, prompt: Text("https://connect.example.com"))
                     .disabled(model.desiredRunning)
+                if !model.desiredRunning {
+                    Button("保存并开启远程访问") { Task { await model.start() } }
+                        .disabled(model.gatewayURL == nil)
+                }
             } header: {
                 Text("连接服务")
             } footer: {
-                Text(model.desiredRunning ? "关闭远程访问后才能更改连接服务。" : "开启远程访问后，这台 Mac 会用设备 ID 注册为主机。")
+                Text(model.desiredRunning ? "在「通用」中关闭远程访问后即可更改地址。" : "填写管理员提供或自行部署的 HTTPS 网关地址。请让移动端使用同一个网关。")
             }
             Section {
                 LabeledContent("设备 ID") {

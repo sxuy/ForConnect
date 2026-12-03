@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+
+blocked=$(git ls-files --cached --ignored --exclude-from=.gitignore)
+if [ -n "$blocked" ]; then
+    printf '以下本地文件已进入 Git 索引，请取消跟踪：\n%s\n' "$blocked" >&2
+    exit 1
+fi
+
+assignments=$(git grep --cached -h -E '^[[:space:]]*CURRENT_PROJECT_VERSION[[:space:]]*[:=]' -- project.yml '*.xcconfig' || test "$?" -eq 1)
+if [ "$assignments" != 'CURRENT_PROJECT_VERSION = 1' ]; then
+    printf '%s\n' '请保留公共默认构建号 1，个人构建号写入 Config/Version.local.xcconfig。' >&2
+    exit 1
+fi

@@ -17,7 +17,7 @@ ForConnect 让你用 iPhone 或 iPad 接着做 Mac 上的 Codex 项目。出门�
 | Mac 主机 | macOS 15 或更高版本，运行 ForConnectHost 并保持联网。项目会话使用桌面 Codex 和已登录、支持 `app-server` 的 Codex CLI。 |
 | 移动设备 | iOS 18 或 iPadOS 18 及以上，运行 ForConnectClient。 |
 | 网关服务器 | 可供两端访问的 HTTPS 地址，支持 WebSocket 升级。网关负责配对、信令、项目消息和来电推送。 |
-| 构建工具 | 用 Xcode 构建和签名 Apple 应用。网关可使用 Go 1.24 或 Docker 构建。 |
+| 构建工具 | 用 XcodeGen 生成工程，用 Xcode 构建和签名 Apple 应用。网关可使用 Go 1.24 或 Docker 构建。 |
 
 ## 首次连接
 
@@ -29,7 +29,7 @@ ForConnect 让你用 iPhone 或 iPad 接着做 Mac 上的 Codex 项目。出门�
    go run ./cmd/forconnect
    ```
 
-2. **配置服务地址和签名。** 将 `Config/Service.example.xcconfig` 复制为 `Config/Service.local.xcconfig`，按示例格式填入 HTTPS 网关地址。打开 `ForConnect.xcodeproj`，为真机目标设置自己的签名团队和 Bundle ID，使推送、钥匙串组和扩展标识与应用匹配。若修改工程定义 `project.yml`，运行 `xcodegen generate` 重新生成工程。
+2. **生成工程并配置真机签名。** 安装 XcodeGen（如 `brew install xcodegen`），在仓库根目录运行 `xcodegen generate`。将 `Config/Service.example.xcconfig` 复制为 `Config/Service.local.xcconfig` 并填入 HTTPS 网关地址。签名团队可填在 `Config/Signing.local.xcconfig`，参考同目录的签名示例。打开生成的 `ForConnect.xcodeproj`，为真机设置自己的 Bundle ID，并确保推送、钥匙串组和扩展标识匹配。修改公共工程定义 `project.yml` 后需重新生成工程，直接在 Xcode 中做的个人调整可能被覆盖。
 3. **运行主机与客户端。** 在 Mac 上运行 `ForConnectHost`，开启远程访问，并授予屏幕录制和辅助功能权限。在 iPhone 或 iPad 上运行 `ForConnectClient`，扫描 Host 显示的二维码。两端使用同一网关时，也可以输入八位配对码。
 4. **验证连接。** 在手机上选择 Mac 上已有的 Codex 项目和会话，发一条消息并查看回复。再打开远程桌面，试着点击 Mac 上的窗口。桌面音视频通过 WebRTC UDP 直连，两端网络无法建立直连时，远程桌面将无法连接。
 
@@ -64,7 +64,6 @@ ForConnect/
 │   ├── DesktopActivity/       # 远程桌面实时活动扩展
 │   └── LiveActivityShared/    # 实时活动共享类型
 ├── Config/                    # 应用权限、签名和网关配置示例
-├── ForConnect.xcodeproj/      # 可直接打开的 Xcode 工程
 ├── Native/                    # 音频、显示、授权、锁屏与终端原生组件
 ├── Packages/ForConnectCore/   # 两端共用的 Swift 核心协议
 ├── Scripts/                   # 工程与构建辅助脚本

@@ -6,4 +6,5 @@
 
 - 修改网关后，在 Server 目录运行 `go test ./...`。
 - 修改共享协议后，在 macOS 上运行 `swift test --package-path Packages/ForConnectCore`。
-- 修改 Xcode 工程配置时，更新 project.yml，运行 `xcodegen generate`，并提交对应工程变更。
+- 修改公共工程配置时，编辑 `project.yml` 并运行 `xcodegen generate` 验证。个人测试和打包文件写入根目录的 `.local/`，个人构建号写入 `Config/Version.local.xcconfig`。
+- 首次贡献请运行 `git config --local core.hooksPath .githooks` 启用提交检查。已有自定义钩子时，将 `.githooks/pre-commit` 接入现有流程。公开提交范围见[项目 Skill](.agents/skills/forconnect-public-commit/SKILL.md)。

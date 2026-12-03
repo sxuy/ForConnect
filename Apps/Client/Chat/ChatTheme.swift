@@ -103,7 +103,9 @@ struct ChatWallpaper: View {
 
 /// Seamless tiled SF-symbol mosaic pattern modeled after TelegramPrototype's ChatWallpaperPattern.
 struct ChatWallpaperPattern: View {
-    static let tileSide: CGFloat = 360
+    private static let layoutSide: CGFloat = 360
+    private static let patternScale: CGFloat = 1.6
+    static let tileSide = layoutSide * patternScale
 
     static let cachedTile: UIImage = renderTile()
 
@@ -114,11 +116,11 @@ struct ChatWallpaperPattern: View {
     }
 
     static func renderTile(scale: CGFloat = 3.0) -> UIImage {
-        let side = tileSide
+        let side = layoutSide
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
         format.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: tileSide, height: tileSide), format: format)
         let symbols = ChatWallpaper.patternSymbols
         let compactSymbols: [String] = [
             "star", "heart", "bolt", "sparkles", "music.note",
@@ -184,6 +186,7 @@ struct ChatWallpaperPattern: View {
 
         return renderer.image { context in
             let cg = context.cgContext
+            cg.scaleBy(x: patternScale, y: patternScale)
 
             func drawTiled(x: CGFloat, y: CGFloat, extent: CGFloat, radians: CGFloat, drawBlock: (CGContext) -> Void) {
                 for ox in [-side, 0, side] {
