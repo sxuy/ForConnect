@@ -15,7 +15,7 @@ struct ChatPacketFragment: Codable {
     static let kinds: Set<String> = [
         "gitResult", "modelConfigResult", "modelConfigChanged",
         "turnChanges", "syncCatalog", "traceUpdated",
-        "threadSettingsChanged", "sideChatReply"
+        "threadSettingsChanged", "sideChatReply", "threadDelta"
     ]
 
     static func packets(for data: Data) -> [ChatPacket] {

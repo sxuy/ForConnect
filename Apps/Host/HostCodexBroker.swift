@@ -9,9 +9,19 @@ struct RPCObject: @unchecked Sendable {
     let value: [String: Any]
 }
 
+protocol CodexRPCTransport: AnyObject, Sendable {
+    var isAlive: Bool { get }
+    var onNotification: (@Sendable (_ method: String, _ params: RPCObject) -> Void)? { get set }
+    var onServerRequest: (@Sendable (_ rawID: RPCValue, _ method: String, _ params: RPCObject) -> Void)? { get set }
+    var onClose: (@Sendable () -> Void)? { get set }
+    func call(method: String, params: [String: Any]) async throws -> [String: Any]
+    func respond(rawID: RPCValue, result: [String: Any])
+    func close()
+}
+
 /// Persistent line-delimited JSON-RPC 2.0 connection to a single `codex app-server`
 /// (or shared `app-server-control.sock` proxy when available).
-final class CodexRPCConnection: @unchecked Sendable {
+final class CodexRPCConnection: CodexRPCTransport, @unchecked Sendable {
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
@@ -238,6 +248,7 @@ final class CodexRPCConnection: @unchecked Sendable {
 final class RolloutTailWatcher: @unchecked Sendable {
     enum Event: Sendable {
         case taskStarted(turnID: String)
+        case itemStarted(turnID: String, item: RPCObject, startedAtMs: Int64?)
         case itemCompleted(turnID: String, item: RPCObject, startedAtMs: Int64?, completedAtMs: Int64?)
         case taskComplete(turnID: String, status: String)
         case settingsApplied(settings: RPCObject)
@@ -251,12 +262,18 @@ final class RolloutTailWatcher: @unchecked Sendable {
     private var offset: UInt64 = 0
     private var lineBuffer = Data()
     private var stopped = false
+    private var currentTurnID: String?
     private let onEvent: @Sendable (Event) -> Void
+    private static let initialReplayTailBytes: UInt64 = 512 * 1024
 
-    init?(threadID: String, onEvent: @escaping @Sendable (Event) -> Void) {
+    convenience init?(threadID: String, onEvent: @escaping @Sendable (Event) -> Void) {
         guard let path = StudioCodexCatalog().rolloutPath(for: threadID) else { return nil }
+        self.init(threadID: threadID, filePath: path, onEvent: onEvent)
+    }
+
+    init(threadID: String, filePath: String, onEvent: @escaping @Sendable (Event) -> Void) {
         self.threadID = threadID
-        self.path = path
+        self.path = filePath
         self.onEvent = onEvent
     }
 
@@ -288,10 +305,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
         let opened = open(path, O_RDONLY)
         guard opened >= 0 else { return }
         fd = opened
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-           let size = attrs[.size] as? NSNumber {
-            offset = size.uint64Value
-        }
+        replayInProgressTurnFromTail()
         let watcher = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: opened,
             eventMask: [.write, .extend, .rename],
@@ -309,6 +323,73 @@ final class RolloutTailWatcher: @unchecked Sendable {
         }
         source = watcher
         watcher.resume()
+        readAppendedBytes()
+    }
+
+    private func replayInProgressTurnFromTail() {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return }
+        defer { try? handle.close() }
+        do {
+            let fileSize = try handle.seekToEnd()
+            offset = fileSize
+            guard fileSize > 0 else { return }
+            let startOffset = fileSize > Self.initialReplayTailBytes ? (fileSize - Self.initialReplayTailBytes) : 0
+            try handle.seek(toOffset: startOffset)
+            let tailData = try handle.readToEnd() ?? Data()
+            guard !tailData.isEmpty else { return }
+            var lines = tailData.split(separator: 0x0A, omittingEmptySubsequences: true).map { Data($0) }
+            if startOffset > 0 && !lines.isEmpty {
+                lines.removeFirst()
+            }
+            var openTurnID: String?
+            var openTurnStartIndex: Int?
+            var lastSettingsIndex: Int?
+            for (idx, lineData) in lines.enumerated() {
+                guard let root = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any],
+                      let rootType = root["type"] as? String,
+                      let payload = root["payload"] as? [String: Any] else { continue }
+                if rootType == "turn_context" {
+                    lastSettingsIndex = idx
+                    if let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String), !turnID.isEmpty, openTurnID == nil {
+                        openTurnID = turnID
+                        openTurnStartIndex = idx
+                    }
+                    continue
+                }
+                guard rootType == "event_msg",
+                      let payloadType = (payload["type"] as? String)?.lowercased() else { continue }
+                switch payloadType {
+                case "task_started":
+                    let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? ""
+                    if !turnID.isEmpty {
+                        openTurnID = turnID
+                        openTurnStartIndex = idx
+                    }
+                case "task_complete", "task_completed", "turn_aborted", "turn_failed":
+                    let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? ""
+                    if openTurnID == nil || turnID.isEmpty || openTurnID == turnID {
+                        openTurnID = nil
+                        openTurnStartIndex = nil
+                    }
+                case "thread_settings_applied":
+                    lastSettingsIndex = idx
+                default:
+                    break
+                }
+            }
+            if let openTurnStartIndex {
+                if let lastSettingsIndex, lastSettingsIndex < openTurnStartIndex {
+                    parseLine(lines[lastSettingsIndex])
+                }
+                for idx in openTurnStartIndex..<lines.count {
+                    parseLine(lines[idx])
+                }
+            } else if let lastSettingsIndex {
+                parseLine(lines[lastSettingsIndex])
+            }
+        } catch {
+            return
+        }
     }
 
     private func readAppendedBytes() {
@@ -341,38 +422,201 @@ final class RolloutTailWatcher: @unchecked Sendable {
 
     private func parseLine(_ data: Data) {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              (root["type"] as? String) == "event_msg",
-              let payload = root["payload"] as? [String: Any],
-              let payloadType = (payload["type"] as? String)?.lowercased() else {
+              let rootType = root["type"] as? String,
+              let payload = root["payload"] as? [String: Any] else {
             return
         }
-        switch payloadType {
-        case "task_started":
+        switch rootType {
+        case "event_msg":
+            guard let payloadType = (payload["type"] as? String)?.lowercased() else { return }
+            switch payloadType {
+            case "task_started":
+                let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? ""
+                if !turnID.isEmpty {
+                    currentTurnID = turnID
+                    onEvent(.taskStarted(turnID: turnID))
+                }
+            case "item_completed":
+                let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? currentTurnID ?? ""
+                if !turnID.isEmpty, let item = payload["item"] as? [String: Any] {
+                    let started = Self.parseInt64(payload["started_at_ms"] ?? payload["startedAtMs"])
+                    let completed = Self.parseInt64(payload["completed_at_ms"] ?? payload["completedAtMs"])
+                    onEvent(.itemCompleted(turnID: turnID, item: RPCObject(value: item), startedAtMs: started, completedAtMs: completed))
+                }
+            case "task_complete", "task_completed", "turn_aborted", "turn_failed":
+                let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? currentTurnID ?? ""
+                if currentTurnID == turnID || turnID.isEmpty {
+                    currentTurnID = nil
+                }
+                let status: String
+                if payloadType == "turn_aborted" { status = "interrupted" }
+                else if payloadType == "turn_failed" { status = "failed" }
+                else { status = (payload["status"] as? String) ?? "completed" }
+                if !turnID.isEmpty {
+                    onEvent(.taskComplete(turnID: turnID, status: status))
+                }
+            case "thread_settings_applied":
+                if let settings = (payload["thread_settings"] as? [String: Any]) ?? (payload["threadSettings"] as? [String: Any]) {
+                    onEvent(.settingsApplied(settings: RPCObject(value: settings)))
+                }
+            default:
+                break
+            }
+
+        case "turn_context":
             let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? ""
             if !turnID.isEmpty {
-                onEvent(.taskStarted(turnID: turnID))
+                currentTurnID = turnID
             }
-        case "item_completed":
-            let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? ""
-            if !turnID.isEmpty, let item = payload["item"] as? [String: Any] {
-                let started = Self.parseInt64(payload["started_at_ms"] ?? payload["startedAtMs"])
-                let completed = Self.parseInt64(payload["completed_at_ms"] ?? payload["completedAtMs"])
-                onEvent(.itemCompleted(turnID: turnID, item: RPCObject(value: item), startedAtMs: started, completedAtMs: completed))
-            }
-        case "task_complete", "task_completed", "turn_aborted", "turn_failed":
-            let turnID = (payload["turn_id"] as? String) ?? (payload["turnId"] as? String) ?? ""
-            let status: String
-            if payloadType == "turn_aborted" { status = "interrupted" }
-            else if payloadType == "turn_failed" { status = "failed" }
-            else { status = (payload["status"] as? String) ?? "completed" }
-            onEvent(.taskComplete(turnID: turnID, status: status))
-        case "thread_settings_applied":
-            if let settings = (payload["thread_settings"] as? [String: Any]) ?? (payload["threadSettings"] as? [String: Any]) {
-                onEvent(.settingsApplied(settings: RPCObject(value: settings)))
-            }
+            onEvent(.settingsApplied(settings: RPCObject(value: payload)))
+
+        case "response_item":
+            parseResponseItem(payload: payload, timestampRaw: root["timestamp"] as? String)
+
         default:
             break
         }
+    }
+
+    private func parseResponseItem(payload: [String: Any], timestampRaw: String?) {
+        let meta = payload["internal_chat_message_metadata_passthrough"] as? [String: Any]
+        let turnID = (meta?["turn_id"] as? String)
+            ?? (payload["turn_id"] as? String)
+            ?? (payload["turnId"] as? String)
+            ?? currentTurnID
+            ?? ""
+        guard !turnID.isEmpty else { return }
+        guard let payloadType = (payload["type"] as? String)?.lowercased() else { return }
+        let startedMs = Self.parseTimestampMs(timestampRaw)
+        let callID = (payload["call_id"] as? String) ?? (payload["id"] as? String) ?? UUID().uuidString
+
+        switch payloadType {
+        case "function_call":
+            let name = (payload["name"] as? String) ?? ""
+            guard !name.isEmpty else { return }
+            let argsDict = Self.parseArgumentsObject(payload["arguments"])
+            let loweredName = name.lowercased()
+            if loweredName == "exec_command" || loweredName == "shell" || loweredName == "shell_command" || loweredName == "container.exec" {
+                let command: Any = argsDict?["cmd"] ?? argsDict?["command"] ?? (payload["arguments"] as? String) ?? name
+                var item: [String: Any] = [
+                    "type": "commandExecution",
+                    "id": callID,
+                    "command": command,
+                    "status": "inProgress"
+                ]
+                if let workdir = (argsDict?["workdir"] as? String) ?? (argsDict?["cwd"] as? String), !workdir.isEmpty {
+                    item["cwd"] = workdir
+                }
+                onEvent(.itemStarted(turnID: turnID, item: RPCObject(value: item), startedAtMs: startedMs))
+            } else if loweredName == "apply_patch" {
+                let patchText = (argsDict?["input"] as? String) ?? (argsDict?["patch"] as? String) ?? (payload["arguments"] as? String) ?? ""
+                let paths = Self.extractPatchPaths(from: patchText)
+                let item: [String: Any] = [
+                    "type": "fileChange",
+                    "id": callID,
+                    "changes": paths.map { ["path": $0] },
+                    "status": "inProgress"
+                ]
+                onEvent(.itemStarted(turnID: turnID, item: RPCObject(value: item), startedAtMs: startedMs))
+            } else {
+                let item: [String: Any] = [
+                    "type": "mcpToolCall",
+                    "id": callID,
+                    "server": "tool",
+                    "tool": name,
+                    "arguments": argsDict ?? (payload["arguments"] ?? ""),
+                    "status": "inProgress"
+                ]
+                onEvent(.itemStarted(turnID: turnID, item: RPCObject(value: item), startedAtMs: startedMs))
+            }
+
+        case "custom_tool_call":
+            let name = (payload["name"] as? String) ?? ""
+            guard !name.isEmpty else { return }
+            let inputText = (payload["input"] as? String) ?? ""
+            if name.lowercased() == "apply_patch" {
+                let paths = Self.extractPatchPaths(from: inputText)
+                let item: [String: Any] = [
+                    "type": "fileChange",
+                    "id": callID,
+                    "changes": paths.map { ["path": $0] },
+                    "status": "inProgress"
+                ]
+                onEvent(.itemStarted(turnID: turnID, item: RPCObject(value: item), startedAtMs: startedMs))
+            } else {
+                let item: [String: Any] = [
+                    "type": "mcpToolCall",
+                    "id": callID,
+                    "server": "tool",
+                    "tool": name,
+                    "arguments": inputText,
+                    "status": "inProgress"
+                ]
+                onEvent(.itemStarted(turnID: turnID, item: RPCObject(value: item), startedAtMs: startedMs))
+            }
+
+        case "web_search_call":
+            let action = payload["action"] as? [String: Any]
+            let query = (action?["query"] as? String) ?? (payload["query"] as? String) ?? ""
+            let item: [String: Any] = [
+                "type": "webSearch",
+                "id": callID,
+                "query": query,
+                "status": "inProgress"
+            ]
+            onEvent(.itemStarted(turnID: turnID, item: RPCObject(value: item), startedAtMs: startedMs))
+
+        case "tool_search_call":
+            let args = payload["arguments"] as? [String: Any]
+            let query = (args?["query"] as? String) ?? (payload["query"] as? String) ?? ""
+            let item: [String: Any] = [
+                "type": "toolSearch",
+                "id": callID,
+                "query": query,
+                "status": "inProgress"
+            ]
+            onEvent(.itemStarted(turnID: turnID, item: RPCObject(value: item), startedAtMs: startedMs))
+
+        default:
+            break
+        }
+    }
+
+    private static func parseArgumentsObject(_ raw: Any?) -> [String: Any]? {
+        if let dict = raw as? [String: Any] { return dict }
+        if let str = raw as? String, let data = str.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return obj
+        }
+        return nil
+    }
+
+    private static func extractPatchPaths(from patchText: String) -> [String] {
+        var paths: [String] = []
+        let prefixes = ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
+        for rawLine in patchText.components(separatedBy: .newlines) {
+            for prefix in prefixes where rawLine.hasPrefix(prefix) {
+                let path = rawLine.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !path.isEmpty && !paths.contains(path) {
+                    paths.append(path)
+                }
+            }
+        }
+        return paths
+    }
+
+    private static func parseTimestampMs(_ raw: String?) -> Int64? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: raw) {
+            return Int64(date.timeIntervalSince1970 * 1000)
+        }
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: raw) {
+            return Int64(date.timeIntervalSince1970 * 1000)
+        }
+        return nil
     }
 
     private static func parseInt64(_ raw: Any?) -> Int64? {
@@ -387,6 +631,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
 @MainActor final class HostCodexBroker {
     enum Event {
         case turnStarted(threadID: String, turnID: String, clientMessageID: UUID?, settings: ChatThreadLiveSettings?)
+        case userMessage(threadID: String, turnID: String, clientMessageID: UUID?, text: String, imageNames: [String])
         case streamDelta(threadID: String, payload: ChatStreamDeltaPayload)
         case traceUpdated(threadID: String, trace: ChatTurnTrace)
         case assistantFinal(threadID: String, turnID: String, itemID: String, text: String)
@@ -428,6 +673,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
         var cwd: String?
         var activeTurnID: String?
         var traces: [String: ChatTurnTrace] = [:]
+        var streamingAssistant: [String: (itemID: String, text: String)] = [:]
         var itemTargets: [String: ChatStreamDeltaPayload.Target] = [:]
         var itemMeta: [String: ItemMeta] = [:]
         var turnDeltaSeq: [String: Int] = [:]
@@ -436,9 +682,10 @@ final class RolloutTailWatcher: @unchecked Sendable {
         var settings: ChatThreadLiveSettings
         var queue: [ChatQueuedSubmissionItem] = []
         var pendingClientMessageID: UUID?
+        var submittedClientIDs: Set<UUID> = []
+        var emittedUserMessageKeys: Set<String> = []
         var fallbackQueueStartTask: Task<Void, Never>?
         var watcher: RolloutTailWatcher?
-        var watcherIdleTask: Task<Void, Never>?
 
         init(threadID: String, cwd: String? = nil) {
             self.cwd = cwd
@@ -468,8 +715,11 @@ final class RolloutTailWatcher: @unchecked Sendable {
 
     private let logger = Logger(subsystem: "org.forconnect.app.host", category: "codex-broker")
     private let shellHelper: URL
-    private var connection: CodexRPCConnection?
-    private var connectingTask: Task<CodexRPCConnection, Error>?
+    private let transportFactory: (() async throws -> CodexRPCTransport)?
+    private let rolloutPathResolver: (String) -> String?
+    private let writerLockChecker: (String) -> Bool
+    private var connection: CodexRPCTransport?
+    private var connectingTask: Task<CodexRPCTransport, Error>?
 
     private var threads: [String: ThreadState] = [:]
     private var sideChats: [String: SideChatState] = [:]
@@ -485,8 +735,16 @@ final class RolloutTailWatcher: @unchecked Sendable {
 
     var onEvent: ((Event) -> Void)?
 
-    init(shellHelper: URL? = nil) {
+    init(
+        shellHelper: URL? = nil,
+        transportFactory: (() async throws -> CodexRPCTransport)? = nil,
+        rolloutPathResolver: ((String) -> String?)? = nil,
+        writerLockChecker: ((String) -> Bool)? = nil
+    ) {
         self.shellHelper = shellHelper ?? RemoteTerminal.helper
+        self.transportFactory = transportFactory
+        self.rolloutPathResolver = rolloutPathResolver ?? { StudioCodexCatalog().rolloutPath(for: $0) }
+        self.writerLockChecker = writerLockChecker ?? { StudioCodexCatalog().isThreadWriterFileLocked($0) }
     }
 
     func stop() {
@@ -497,7 +755,6 @@ final class RolloutTailWatcher: @unchecked Sendable {
         pendingDeltaBytes = 0
         for tid in Array(threads.keys) {
             threads[tid]?.fallbackQueueStartTask?.cancel()
-            threads[tid]?.watcherIdleTask?.cancel()
             threads[tid]?.watcher?.stop()
         }
         threads.removeAll()
@@ -517,24 +774,57 @@ final class RolloutTailWatcher: @unchecked Sendable {
         threads[threadID]?.queue ?? []
     }
 
+    func cachedActiveSnapshot(for threadID: String) -> (turnID: String, trace: ChatTurnTrace?, streamingAssistant: (itemID: String, text: String)?)? {
+        guard let state = threads[threadID],
+              let activeTurnID = state.activeTurnID,
+              !activeTurnID.isEmpty else { return nil }
+        return (activeTurnID, state.traces[activeTurnID], state.streamingAssistant[activeTurnID])
+    }
+
     func pendingApprovalsSnapshot(for threadID: String) -> [UUID] {
         pendingApprovals.values.filter { $0.threadID == threadID }.map(\.id)
     }
 
     // MARK: - Connection Lifecycle
 
-    private func ensureConnected() async throws -> CodexRPCConnection {
+    private func ensureConnected() async throws -> CodexRPCTransport {
         if let connection, connection.isAlive {
             return connection
         }
         if let connectingTask {
             return try await connectingTask.value
         }
+        if let transportFactory {
+            let task = Task<CodexRPCTransport, Error> { [weak self] in
+                let conn = try await transportFactory()
+                conn.onNotification = { [weak self] method, params in
+                    Task { @MainActor [weak self] in
+                        self?.handleNotification(method: method, params: params.value)
+                    }
+                }
+                conn.onServerRequest = { [weak self] rawID, method, params in
+                    Task { @MainActor [weak self] in
+                        self?.handleServerRequest(rawID: rawID, method: method, params: params.value)
+                    }
+                }
+                conn.onClose = { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.handleConnectionClosed(conn)
+                    }
+                }
+                return conn
+            }
+            connectingTask = task
+            defer { connectingTask = nil }
+            let ready = try await task.value
+            connection = ready
+            return ready
+        }
         guard let cli = StudioMessages.findDesktopChatExecutable() ?? StudioMessages.findExecutable() else {
             throw StudioLaunchError.missingCLI
         }
         let helper = shellHelper
-        let task = Task<CodexRPCConnection, Error> { [weak self] in
+        let task = Task<CodexRPCTransport, Error> { [weak self] in
             let conn = try CodexRPCConnection(cli: cli, helper: helper)
             conn.onNotification = { [weak self] method, params in
                 Task { @MainActor [weak self] in
@@ -561,7 +851,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
         return ready
     }
 
-    private func handleConnectionClosed(_ closedConn: CodexRPCConnection) {
+    private func handleConnectionClosed(_ closedConn: CodexRPCTransport) {
         guard connection === closedConn else { return }
         logger.warning("persistent codex app-server disconnected")
         connection = nil
@@ -637,6 +927,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
             state.ownerKind = "ours"
             state.settings = parseThreadSettings(from: started, fallback: state.settings, cwd: cwd.path, ownerKind: "ours")
             state.pendingClientMessageID = clientMessageID
+            state.submittedClientIDs.insert(clientMessageID)
             threads[newThreadID] = state
             onEvent?(.settingsUpdated(threadID: newThreadID, settings: state.settings))
 
@@ -657,18 +948,47 @@ final class RolloutTailWatcher: @unchecked Sendable {
 
         let tid = threadID!
         var state = ensureThreadState(tid, cwd: cwd.path)
+        state.submittedClientIDs.insert(clientMessageID)
+        threads[tid] = state
 
-        if state.subscribed, state.activeTurnID != nil {
-            _ = try await conn.call(
-                method: "thread/queue/add",
-                params: [
-                    "threadId": tid,
-                    "input": input,
-                    "clientUserMessageId": clientMessageID.uuidString
-                ]
-            )
-            await refreshQueue(threadID: tid)
-            return SubmitOutcome(threadID: tid, turnID: nil, queued: true, forkedFrom: nil, settings: threads[tid]?.settings)
+        if state.subscribed, let activeTurnID = state.activeTurnID, !activeTurnID.isEmpty {
+            do {
+                _ = try await conn.call(
+                    method: "turn/steer",
+                    params: [
+                        "threadId": tid,
+                        "expectedTurnId": activeTurnID,
+                        "input": input,
+                        "clientUserMessageId": clientMessageID.uuidString
+                    ]
+                )
+                return SubmitOutcome(threadID: tid, turnID: activeTurnID, queued: false, forkedFrom: nil, settings: threads[tid]?.settings)
+            } catch let error as StudioCLIError where error.isNoActiveTurn {
+                state = ensureThreadState(tid, cwd: cwd.path)
+                if state.activeTurnID == activeTurnID {
+                    state.activeTurnID = nil
+                    state.settings.activeTurnID = nil
+                }
+                threads[tid] = state
+            } catch let error as StudioCLIError where error.isActiveTurnNotSteerable {
+                return try await enqueueSubmission(
+                    conn: conn,
+                    threadID: tid,
+                    cwd: cwd,
+                    input: input,
+                    clientMessageID: clientMessageID,
+                    ownerKind: "ours"
+                )
+            } catch let error as StudioCLIError where error.hasActiveWriter {
+                threads[tid]?.subscribed = false
+                return try await handleWriterConflict(
+                    conn: conn,
+                    threadID: tid,
+                    cwd: cwd,
+                    input: input,
+                    clientMessageID: clientMessageID
+                )
+            }
         }
 
         if !state.subscribed {
@@ -683,6 +1003,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
                 stopWatcher(for: tid)
                 state.settings = parseThreadSettings(from: resumed, fallback: state.settings, cwd: cwd.path, ownerKind: "ours")
                 state.pendingClientMessageID = clientMessageID
+                state.submittedClientIDs.insert(clientMessageID)
                 threads[tid] = state
                 onEvent?(.settingsUpdated(threadID: tid, settings: state.settings))
             } catch let error as StudioCLIError where error.hasActiveWriter {
@@ -696,6 +1017,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
             }
         } else {
             state.pendingClientMessageID = clientMessageID
+            state.submittedClientIDs.insert(clientMessageID)
             threads[tid] = state
         }
 
@@ -713,6 +1035,31 @@ final class RolloutTailWatcher: @unchecked Sendable {
                 markTurnStarted(threadID: tid, turnID: turnID, clientMessageID: clientMessageID)
             }
             return SubmitOutcome(threadID: tid, turnID: turnID, queued: false, forkedFrom: nil, settings: threads[tid]?.settings)
+        } catch let error as StudioCLIError where error.isAlreadyRunningTurn {
+            if let runningTurn = threads[tid]?.activeTurnID, !runningTurn.isEmpty {
+                do {
+                    _ = try await conn.call(
+                        method: "turn/steer",
+                        params: [
+                            "threadId": tid,
+                            "expectedTurnId": runningTurn,
+                            "input": input,
+                            "clientUserMessageId": clientMessageID.uuidString
+                        ]
+                    )
+                    return SubmitOutcome(threadID: tid, turnID: runningTurn, queued: false, forkedFrom: nil, settings: threads[tid]?.settings)
+                } catch {
+                    // Fall back to same-thread queue below.
+                }
+            }
+            return try await enqueueSubmission(
+                conn: conn,
+                threadID: tid,
+                cwd: cwd,
+                input: input,
+                clientMessageID: clientMessageID,
+                ownerKind: threads[tid]?.ownerKind ?? "ours"
+            )
         } catch let error as StudioCLIError where error.hasActiveWriter {
             threads[tid]?.subscribed = false
             return try await handleWriterConflict(
@@ -726,49 +1073,30 @@ final class RolloutTailWatcher: @unchecked Sendable {
     }
 
     private func handleWriterConflict(
-        conn: CodexRPCConnection,
+        conn: CodexRPCTransport,
         threadID: String,
         cwd: URL,
         input: [[String: Any]],
         clientMessageID: UUID
     ) async throws -> SubmitOutcome {
-        let latestTurnStatus = await fetchLatestTurnStatus(conn: conn, threadID: threadID)
-        if latestTurnStatus == "interrupted" {
-            let forked = try await conn.call(
-                method: "thread/fork",
-                params: ["threadId": threadID, "excludeTurns": true]
-            )
-            guard let newThreadID = ((forked["thread"] as? [String: Any])?["id"] as? String), !newThreadID.isEmpty else {
-                throw StudioCLIError(code: -1, message: "自动分叉会话失败")
-            }
-            var newState = ensureThreadState(newThreadID, cwd: cwd.path)
-            newState.subscribed = true
-            newState.ownerKind = "ours"
-            newState.settings = parseThreadSettings(from: forked, fallback: newState.settings, cwd: cwd.path, ownerKind: "ours")
-            newState.pendingClientMessageID = clientMessageID
-            threads[newThreadID] = newState
-            onEvent?(.threadBound(
-                oldThreadID: threadID,
-                newThreadID: newThreadID,
-                cwd: cwd.path,
-                notice: "桌面会话已暂停，已无缝分叉继续",
-                settings: newState.settings
-            ))
-            let turnRes = try await conn.call(
-                method: "turn/start",
-                params: [
-                    "threadId": newThreadID,
-                    "input": input,
-                    "clientUserMessageId": clientMessageID.uuidString
-                ]
-            )
-            let turnID = (turnRes["turn"] as? [String: Any])?["id"] as? String
-            if let turnID, !turnID.isEmpty {
-                markTurnStarted(threadID: newThreadID, turnID: turnID, clientMessageID: clientMessageID)
-            }
-            return SubmitOutcome(threadID: newThreadID, turnID: turnID, queued: false, forkedFrom: threadID, settings: threads[newThreadID]?.settings)
-        }
+        return try await enqueueSubmission(
+            conn: conn,
+            threadID: threadID,
+            cwd: cwd,
+            input: input,
+            clientMessageID: clientMessageID,
+            ownerKind: "desktop"
+        )
+    }
 
+    private func enqueueSubmission(
+        conn: CodexRPCTransport,
+        threadID: String,
+        cwd: URL,
+        input: [[String: Any]],
+        clientMessageID: UUID,
+        ownerKind: String
+    ) async throws -> SubmitOutcome {
         _ = try await conn.call(
             method: "thread/queue/add",
             params: [
@@ -778,57 +1106,34 @@ final class RolloutTailWatcher: @unchecked Sendable {
             ]
         )
         var state = ensureThreadState(threadID, cwd: cwd.path)
-        state.subscribed = false
-        state.ownerKind = "desktop"
-        state.settings.ownerKind = "desktop"
+        if ownerKind == "desktop" {
+            state.subscribed = false
+        }
+        state.ownerKind = ownerKind
+        state.settings.ownerKind = ownerKind
+        state.submittedClientIDs.insert(clientMessageID)
         threads[threadID] = state
         onEvent?(.settingsUpdated(threadID: threadID, settings: state.settings))
         await refreshQueue(threadID: threadID)
-        startWatcherIfNeeded(for: threadID)
+        if !state.subscribed {
+            startWatcherIfNeeded(for: threadID)
+        }
         return SubmitOutcome(threadID: threadID, turnID: nil, queued: true, forkedFrom: nil, settings: threads[threadID]?.settings)
     }
 
-    private func fetchLatestTurnStatus(conn: CodexRPCConnection, threadID: String) async -> String? {
-        guard let page = try? await conn.call(
-            method: "thread/turns/list",
-            params: [
-                "threadId": threadID,
-                "sortDirection": "desc",
-                "limit": 1,
-                "itemsView": "notLoaded"
-            ]
-        ),
-        let list = page["data"] as? [[String: Any]],
-        let latest = list.first else {
-            return nil
-        }
-        return (latest["status"] as? String)?.lowercased()
-    }
-
     func steer(threadID: String, expectedTurnID: String?, text: String, clientMessageID: UUID) async throws {
-        let conn = try await ensureConnected()
-        let resolvedTurnID = expectedTurnID ?? threads[threadID]?.activeTurnID
         let input: [[String: Any]] = [["type": "text", "text": text, "text_elements": []]]
-        guard let resolvedTurnID, !resolvedTurnID.isEmpty else {
-            _ = try await conn.call(
-                method: "thread/queue/add",
-                params: [
-                    "threadId": threadID,
-                    "input": input,
-                    "clientUserMessageId": clientMessageID.uuidString
-                ]
-            )
-            await refreshQueue(threadID: threadID)
-            return
+        if let expectedTurnID, !expectedTurnID.isEmpty,
+           var state = threads[threadID], state.subscribed, state.activeTurnID == nil {
+            state.activeTurnID = expectedTurnID
+            threads[threadID] = state
         }
-        _ = try await conn.call(
-            method: "turn/steer",
-            params: [
-                "threadId": threadID,
-                "expectedTurnId": resolvedTurnID,
-                "input": input,
-                "clientUserMessageId": clientMessageID.uuidString
-            ]
+        let fallbackCwd = URL(fileURLWithPath: threads[threadID]?.cwd ?? FileManager.default.homeDirectoryForCurrentUser.path)
+        _ = try await submit(
+            threadID: threadID,
+            cwd: fallbackCwd,
+            input: input,
+            clientMessageID: clientMessageID
         )
     }
 
@@ -914,24 +1219,16 @@ final class RolloutTailWatcher: @unchecked Sendable {
 
     func syncThreadMetadata(threadID: String, cwd: URL) async -> (settings: ChatThreadLiveSettings?, queue: [ChatQueuedSubmissionItem]) {
         await refreshQueue(threadID: threadID)
-        if let existing = threads[threadID] {
-            if StudioCodexCatalog().isThreadWriterFileLocked(threadID), !existing.subscribed {
-                var updated = existing
-                updated.ownerKind = "desktop"
-                updated.settings.ownerKind = "desktop"
-                threads[threadID] = updated
-                startWatcherIfNeeded(for: threadID)
-            }
-            return (threads[threadID]?.settings, threads[threadID]?.queue ?? [])
-        }
         var state = ensureThreadState(threadID, cwd: cwd.path)
-        if StudioCodexCatalog().isThreadWriterFileLocked(threadID) {
-            state.ownerKind = "desktop"
-            state.settings.ownerKind = "desktop"
+        if !state.subscribed {
+            let owner = writerLockChecker(threadID) ? "desktop" : "ours"
+            state.ownerKind = owner
+            state.settings.ownerKind = owner
             threads[threadID] = state
             startWatcherIfNeeded(for: threadID)
         }
-        if let conn = try? await ensureConnected(),
+        if state.settings.goalText == nil,
+           let conn = try? await ensureConnected(),
            let goalRes = try? await conn.call(method: "thread/goal/get", params: ["threadId": threadID]),
            let goal = goalRes["goal"] as? [String: Any] {
             state = ensureThreadState(threadID, cwd: cwd.path)
@@ -1114,9 +1411,8 @@ final class RolloutTailWatcher: @unchecked Sendable {
             threads[newThreadID] = newState
             // Fork may leave the new thread subscribed on server; release writer lock until a turn starts.
             _ = try? await conn.call(method: "thread/unsubscribe", params: ["threadId": newThreadID])
-            let notice = action.command == .takeover
-                ? "已接管当前会话上下文并切换到可写分叉。"
-                : "已从当前会话分叉出新会话。"
+            startWatcherIfNeeded(for: newThreadID)
+            let notice = "已从当前会话分叉出新会话。"
             onEvent?(.threadBound(oldThreadID: tid, newThreadID: newThreadID, cwd: cwd.path, notice: notice, settings: newState.settings))
 
         case .side:
@@ -1158,7 +1454,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
         }
     }
 
-    private func startSideChat(conn: CodexRPCConnection, parentThreadID: String, question: String) async throws {
+    private func startSideChat(conn: CodexRPCTransport, parentThreadID: String, question: String) async throws {
         let forked = try await conn.call(
             method: "thread/fork",
             params: [
@@ -1215,7 +1511,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
     }
 
     private func ensureTemporarilySubscribed(
-        conn: CodexRPCConnection,
+        conn: CodexRPCTransport,
         threadID: String,
         cwd: URL,
         work: () async throws -> Void
@@ -1460,6 +1756,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
                 state.activeTurnID = nil
                 state.settings.activeTurnID = nil
             }
+            state.streamingAssistant.removeValue(forKey: turnID)
             threads[threadID] = state
             onEvent?(.turnCompleted(threadID: threadID, turnID: turnID, status: status, settings: state.settings))
 
@@ -1669,6 +1966,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
                 return
             }
             var state = ensureThreadState(threadID)
+            state.streamingAssistant.removeValue(forKey: turnID)
             if var trace = state.traces[turnID] {
                 trace.hasFinalAnswer = true
                 state.traces[turnID] = trace
@@ -1695,7 +1993,20 @@ final class RolloutTailWatcher: @unchecked Sendable {
             threads[threadID] = state
             onEvent?(.traceUpdated(threadID: threadID, trace: trace))
 
-        case .userMessage, .ignored:
+        case .userMessage(let text, let clientID, let imageNames):
+            guard sideChats[threadID] == nil else { return }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty || !imageNames.isEmpty else { return }
+            var state = ensureThreadState(threadID)
+            if let clientID, state.submittedClientIDs.contains(clientID) {
+                return
+            }
+            let dedupKey = clientID?.uuidString ?? "\(turnID):\(trimmed):\(imageNames.joined(separator: ","))"
+            guard state.emittedUserMessageKeys.insert(dedupKey).inserted else { return }
+            threads[threadID] = state
+            onEvent?(.userMessage(threadID: threadID, turnID: turnID, clientMessageID: clientID, text: text, imageNames: imageNames))
+
+        case .ignored:
             break
         }
     }
@@ -1784,9 +2095,15 @@ final class RolloutTailWatcher: @unchecked Sendable {
                 var trace = state.traces[key.turnID] ?? ChatTurnTrace(turnID: key.turnID, startedAtMs: payload.startedAtMs)
                 trace.applyDelta(payload)
                 state.traces[key.turnID] = trace
-            } else if var trace = state.traces[key.turnID] {
-                trace.applyDelta(payload)
-                state.traces[key.turnID] = trace
+            } else {
+                let existingText = state.streamingAssistant[key.turnID]?.itemID == key.itemID
+                    ? (state.streamingAssistant[key.turnID]?.text ?? "")
+                    : ""
+                state.streamingAssistant[key.turnID] = (itemID: key.itemID, text: existingText + chunk)
+                if var trace = state.traces[key.turnID] {
+                    trace.applyDelta(payload)
+                    state.traces[key.turnID] = trace
+                }
             }
             threads[key.threadID] = state
             onEvent?(.streamDelta(threadID: key.threadID, payload: payload))
@@ -1824,55 +2141,40 @@ final class RolloutTailWatcher: @unchecked Sendable {
         guard let state = threads[threadID], state.subscribed, state.activeTurnID == nil else { return }
         threads[threadID]?.subscribed = false
         _ = try? await connection?.call(method: "thread/unsubscribe", params: ["threadId": threadID])
+        startWatcherIfNeeded(for: threadID)
     }
 
     private func startWatcherIfNeeded(for threadID: String) {
         if threads[threadID]?.watcher != nil { return }
-        guard let watcher = RolloutTailWatcher(threadID: threadID, onEvent: { [weak self] event in
+        guard let path = rolloutPathResolver(threadID) else { return }
+        let watcher = RolloutTailWatcher(threadID: threadID, filePath: path, onEvent: { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleWatcherEvent(threadID: threadID, event: event)
             }
-        }) else { return }
+        })
         var state = ensureThreadState(threadID)
         state.watcher = watcher
         threads[threadID] = state
         watcher.start()
-        scheduleWatcherIdleCheck(for: threadID)
     }
 
     private func stopWatcher(for threadID: String) {
-        threads[threadID]?.watcherIdleTask?.cancel()
-        threads[threadID]?.watcherIdleTask = nil
         threads[threadID]?.watcher?.stop()
         threads[threadID]?.watcher = nil
     }
 
-    private func scheduleWatcherIdleCheck(for threadID: String) {
-        threads[threadID]?.watcherIdleTask?.cancel()
-        threads[threadID]?.watcherIdleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard let self, let state = self.threads[threadID], state.watcher != nil else { return }
-            let locked = StudioCodexCatalog().isThreadWriterFileLocked(threadID)
-            if !locked && state.activeTurnID == nil {
-                self.stopWatcher(for: threadID)
-                if var refreshed = self.threads[threadID], refreshed.ownerKind == "desktop" {
-                    refreshed.ownerKind = "ours"
-                    refreshed.settings.ownerKind = "ours"
-                    self.threads[threadID] = refreshed
-                    self.onEvent?(.settingsUpdated(threadID: threadID, settings: refreshed.settings))
-                }
-            } else {
-                self.scheduleWatcherIdleCheck(for: threadID)
-            }
-        }
-    }
-
     private func handleWatcherEvent(threadID: String, event: RolloutTailWatcher.Event) {
         guard threads[threadID]?.subscribed != true else { return }
-        scheduleWatcherIdleCheck(for: threadID)
         switch event {
         case .taskStarted(let turnID):
             markTurnStarted(threadID: threadID, turnID: turnID, clientMessageID: nil)
+        case .itemStarted(let turnID, let item, let startedAtMs):
+            handleItemStarted(
+                threadID: threadID,
+                turnID: turnID,
+                item: item.value,
+                startedAtMs: startedAtMs ?? Int64(Date().timeIntervalSince1970 * 1000)
+            )
         case .itemCompleted(let turnID, let item, let startedAtMs, let completedAtMs):
             handleItemCompleted(
                 threadID: threadID,
@@ -1910,7 +2212,7 @@ final class RolloutTailWatcher: @unchecked Sendable {
         guard let state = threads[threadID], !state.subscribed, !state.queue.isEmpty else { return }
         try? await Task.sleep(nanoseconds: 1_200_000_000)
         guard let current = threads[threadID], !current.subscribed, !current.queue.isEmpty else { return }
-        guard !StudioCodexCatalog().isThreadWriterFileLocked(threadID) else { return }
+        guard !writerLockChecker(threadID) else { return }
         guard let conn = try? await ensureConnected(),
               let resumed = try? await conn.call(method: "thread/resume", params: ["threadId": threadID, "excludeTurns": true]) else {
             return
@@ -1987,18 +2289,18 @@ final class RolloutTailWatcher: @unchecked Sendable {
         if let model = raw["model"] as? String, !model.isEmpty {
             result.model = model
         }
-        if let effort = (raw["effort"] as? String) ?? (raw["reasoningEffort"] as? String), !effort.isEmpty {
+        if let effort = (raw["effort"] as? String) ?? (raw["reasoningEffort"] as? String) ?? (raw["reasoning_effort"] as? String), !effort.isEmpty {
             result.effort = effort
         }
-        if let approval = raw["approvalPolicy"] as? String {
+        if let approval = (raw["approvalPolicy"] as? String) ?? (raw["approval_policy"] as? String) {
             result.approvalPolicy = approval
-        } else if raw["approvalPolicy"] is [String: Any] {
+        } else if raw["approvalPolicy"] is [String: Any] || raw["approval_policy"] is [String: Any] {
             result.approvalPolicy = "granular"
         }
         if let activeProfile = raw["activePermissionProfile"] as? [String: Any], let id = activeProfile["id"] as? String {
             result.permissionsProfile = id
         }
-        if let sandbox = (raw["sandboxPolicy"] as? [String: Any]) ?? (raw["sandbox"] as? [String: Any]),
+        if let sandbox = (raw["sandboxPolicy"] as? [String: Any]) ?? (raw["sandbox_policy"] as? [String: Any]) ?? (raw["sandbox"] as? [String: Any]),
            let kind = sandbox["type"] as? String {
             switch kind {
             case "readOnly": result.sandboxMode = "read-only"
@@ -2007,11 +2309,12 @@ final class RolloutTailWatcher: @unchecked Sendable {
             default: result.sandboxMode = kind
             }
         }
-        if let collab = raw["collaborationMode"] as? [String: Any], let mode = collab["mode"] as? String {
+        if let collab = (raw["collaborationMode"] as? [String: Any]) ?? (raw["collaboration_mode"] as? [String: Any]),
+           let mode = collab["mode"] as? String {
             result.collaborationMode = mode
             if let nested = collab["settings"] as? [String: Any] {
                 if let m = nested["model"] as? String, !m.isEmpty { result.model = m }
-                if let e = nested["reasoning_effort"] as? String, !e.isEmpty { result.effort = e }
+                if let e = (nested["reasoning_effort"] as? String) ?? (nested["reasoningEffort"] as? String), !e.isEmpty { result.effort = e }
             }
         }
         return result

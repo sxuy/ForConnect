@@ -518,7 +518,7 @@ enum CodexItemNormalizer {
             let exitCode = (raw["exitCode"] as? Int) ?? (raw["exit_code"] as? Int)
             let durationMs = parseMs(raw["durationMs"] ?? raw["duration_ms"])
             let status = parseStepStatus(raw["status"], exitCode: exitCode, fallback: defaultStatus)
-            let actionTitle = summarizeCommandActions(raw["commandActions"] ?? raw["command_actions"]) ?? command
+            let actionTitle = summarizeCommandActions(raw["commandActions"] ?? raw["command_actions"] ?? raw["parsed_cmd"]) ?? command
             let step = ChatTraceStep(
                 id: itemID,
                 kind: .commandExecution,
@@ -534,8 +534,8 @@ enum CodexItemNormalizer {
             return NormalizedItem(kind: .traceStep(step), startedAtMs: startedMs, completedAtMs: completedMs)
 
         case "filechange", "file_change":
-            let changes = (raw["changes"] as? [[String: Any]]) ?? []
-            let paths = changes.compactMap { $0["path"] as? String }
+            let extracted = extractFileChanges(raw["changes"])
+            let paths = extracted.map(\.path)
             let status = parseStepStatus(raw["status"], exitCode: nil, fallback: defaultStatus)
             let title: String
             if paths.count == 1, let first = paths.first {
@@ -545,7 +545,19 @@ enum CodexItemNormalizer {
             } else {
                 title = "应用代码变更"
             }
-            let detail = paths.map { "• \($0)" }.joined(separator: "\n")
+            var detailSections: [String] = []
+            if !paths.isEmpty {
+                detailSections.append(paths.map { "• \($0)" }.joined(separator: "\n"))
+            }
+            let diffs = extracted.compactMap { entry -> String? in
+                guard let diff = entry.diff?.trimmingCharacters(in: .whitespacesAndNewlines), !diff.isEmpty else { return nil }
+                return "--- \(entry.path)\n\(diff)"
+            }
+            if !diffs.isEmpty {
+                let combinedDiff = diffs.joined(separator: "\n\n")
+                detailSections.append(String(combinedDiff.prefix(2400)))
+            }
+            let detail = detailSections.joined(separator: "\n\n")
             let step = ChatTraceStep(
                 id: itemID,
                 kind: .fileChange,
@@ -706,8 +718,36 @@ enum CodexItemNormalizer {
     }
 
     private static func extractCommandString(_ value: Any?) -> String {
-        if let arr = value as? [String] { return arr.joined(separator: " ") }
+        if let arr = value as? [String] {
+            if arr.count >= 3,
+               ["/bin/zsh", "/bin/bash", "/bin/sh", "zsh", "bash", "sh"].contains(arr[0]),
+               ["-lc", "-c"].contains(arr[1]) {
+                return arr[2]
+            }
+            return arr.joined(separator: " ")
+        }
         return ""
+    }
+
+    static func extractFileChanges(_ rawChanges: Any?) -> [(path: String, diff: String?)] {
+        if let list = rawChanges as? [[String: Any]] {
+            return list.compactMap { entry in
+                guard let path = entry["path"] as? String, !path.isEmpty else { return nil }
+                let diff = (entry["diff"] as? String) ?? (entry["unified_diff"] as? String) ?? (entry["unifiedDiff"] as? String)
+                return (path: path, diff: diff)
+            }
+        }
+        if let dict = rawChanges as? [String: Any] {
+            return dict.keys.sorted().compactMap { path in
+                guard !path.isEmpty else { return nil }
+                let entry = dict[path] as? [String: Any]
+                let diff = (entry?["unified_diff"] as? String)
+                    ?? (entry?["unifiedDiff"] as? String)
+                    ?? (entry?["diff"] as? String)
+                return (path: path, diff: diff)
+            }
+        }
+        return []
     }
 
     private static func summarizeCommandActions(_ value: Any?) -> String? {
@@ -724,7 +764,7 @@ enum CodexItemNormalizer {
             case "listfiles", "list_files":
                 labels.append("浏览目录")
             default:
-                if let cmd = act["command"] as? String, !cmd.isEmpty { labels.append(cmd) }
+                if let cmd = (act["command"] as? String) ?? (act["cmd"] as? String), !cmd.isEmpty { labels.append(cmd) }
             }
         }
         return labels.isEmpty ? nil : labels.joined(separator: " → ")
@@ -746,7 +786,7 @@ struct ChatTurnTraceView: View {
     let trace: ChatTurnTrace
     let manualExpanded: Bool?
     let onToggle: () -> Void
-    @State private var expandedStepIDs = Set<String>()
+    @State private var stepExpansionOverrides: [String: Bool] = [:]
     @Environment(\.colorScheme) private var scheme
 
     var isExpanded: Bool {
@@ -825,17 +865,12 @@ struct ChatTurnTraceView: View {
 
     @ViewBuilder private func stepRow(_ step: ChatTraceStep) -> some View {
         let hasDetail = !step.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let autoOpen = !trace.collapsedByDefault && (step.status == .running || step.id == trace.steps.last?.id)
-        let open = expandedStepIDs.contains(step.id) || autoOpen
+        let open = stepExpansionOverrides[step.id] ?? defaultStepExpanded(step)
 
         VStack(alignment: .leading, spacing: 5) {
             Button {
                 guard hasDetail else { return }
-                if expandedStepIDs.contains(step.id) {
-                    expandedStepIDs.remove(step.id)
-                } else {
-                    expandedStepIDs.insert(step.id)
-                }
+                stepExpansionOverrides[step.id] = !open
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: step.kind.symbolName)
@@ -860,7 +895,7 @@ struct ChatTurnTraceView: View {
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
-                    if hasDetail && step.kind != .commentary {
+                    if hasDetail {
                         Image(systemName: open ? "chevron.up" : "chevron.down")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.tertiary)
@@ -870,14 +905,8 @@ struct ChatTurnTraceView: View {
             }
             .buttonStyle(.plain)
 
-            if step.kind == .commentary && hasDetail {
-                Text(step.detail)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .padding(.leading, 22)
-            } else if open && hasDetail {
-                if step.kind == .commandExecution {
+            if open && hasDetail {
+                if step.kind == .commandExecution || (step.kind == .fileChange && step.detail.contains("@@")) {
                     ScrollView(.vertical, showsIndicators: true) {
                         Text(verbatim: step.detail)
                             .font(.system(size: 11, design: .monospaced))
@@ -891,12 +920,27 @@ struct ChatTurnTraceView: View {
                     .padding(.leading, 22)
                 } else {
                     Text(step.detail)
-                        .font(.system(size: 12))
+                        .font(.system(size: step.kind == .commentary ? 12.5 : 12))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .padding(.leading, 22)
                 }
             }
+        }
+    }
+
+    private func defaultStepExpanded(_ step: ChatTraceStep) -> Bool {
+        switch step.kind {
+        case .reasoning, .commentary, .plan:
+            return true
+        default:
+            if step.status == .failed {
+                return true
+            }
+            if !trace.collapsedByDefault && (step.status == .running || step.id == trace.steps.last?.id) {
+                return true
+            }
+            return false
         }
     }
 
@@ -924,7 +968,7 @@ struct ChatTurnTraceView: View {
 
 struct ChatQueueStripView: View {
     let items: [ChatQueuedSubmissionItem]
-    let onSteerItem: ((ChatQueuedSubmissionItem) -> Void)?
+    var onSteerItem: ((ChatQueuedSubmissionItem) -> Void)? = nil
     let onDeleteItem: (ChatQueuedSubmissionItem) -> Void
     let onMoveUp: ((Int) -> Void)?
 
@@ -935,7 +979,7 @@ struct ChatQueueStripView: View {
                     Image(systemName: "tray.full")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text("待发队列（\(items.count)）")
+                    Text("待发送（\(items.count)）")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -956,16 +1000,6 @@ struct ChatQueueStripView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("上移队列消息")
-                        }
-                        if let onSteerItem {
-                            Button { onSteerItem(item) } label: {
-                                Text("立即插话")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(Color.accentColor.opacity(0.15), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
                         }
                         Button { onDeleteItem(item) } label: {
                             Image(systemName: "xmark.circle.fill")

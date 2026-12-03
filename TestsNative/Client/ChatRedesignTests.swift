@@ -408,6 +408,12 @@ final class ChatCommandTests: XCTestCase {
             ChatCommand.parse("/unknown_cmd arg"),
             .unknownLocal(command: "/unknown_cmd", message: "未知本地指令 /unknown_cmd，输入 /help 查看可用指令。")
         )
+        XCTAssertEqual(
+            ChatCommand.parse("/takeover"),
+            .unknownLocal(command: "/takeover", message: "未知本地指令 /takeover，输入 /help 查看可用指令。")
+        )
+        XCTAssertEqual(ChatCommand.parse("/fork"), .local(.fork, argument: ""))
+        XCTAssertFalse(ChatCommand.helpSummaryText.contains("/takeover"))
         XCTAssertEqual(ChatCommand.parse("hello"), .remote("hello"))
         XCTAssertEqual(ChatCommand.parse(" \n "), .empty)
     }
@@ -754,6 +760,105 @@ final class BotChatScrollPositioningTests: XCTestCase {
         await pumpLayout(window, duration: 0.35)
         let denseRestoreGap = scroll.contentSize.height - (scroll.contentOffset.y + scroll.bounds.height)
         XCTAssertLessThanOrEqual(denseRestoreGap, 8)
+    }
+
+    func testCompletedTraceExpandsDirectlyAndKeepsIdleScrollSteady() async throws {
+        let reasoningBody = """
+        第一步：检查 Host 与 Client 的房间广播链路，确认跨房间同一 threadID 的实时消息是否完整投递。
+        第二步：检查 iOS ScrollView 上是否挂载了拦截内部按钮点击的手势识别器。
+        第三步：检查静止态手动展开折叠卡片时，ChatScrollKeeper 是否错误触发了贴底回弹。
+        """
+        var trace = ChatTurnTrace(turnID: "turn-trace-expand", startedAtMs: 1_000)
+        trace.upsertStep(ChatTraceStep(
+            id: "rs-expand",
+            kind: .reasoning,
+            status: .completed,
+            title: "第一步：检查 Host 与 Client 的房间广播链路",
+            detail: reasoningBody,
+            startedAtMs: 1_000,
+            completedAtMs: 2_000
+        ))
+        trace.upsertStep(ChatTraceStep(
+            id: "cmd-expand",
+            kind: .commandExecution,
+            status: .completed,
+            title: "swift test",
+            detail: "$ swift test\nExecuted 12 tests, with 0 failures",
+            exitCode: 0,
+            durationMs: 420,
+            startedAtMs: 2_000,
+            completedAtMs: 2_420
+        ))
+        trace.hasFinalAnswer = true
+        trace.markCompleted(status: .completed, completedAtMs: 3_000)
+        XCTAssertTrue(trace.collapsedByDefault)
+
+        let base = Date().addingTimeInterval(-600)
+        var lines: [ChatLine] = []
+        for idx in 0..<12 {
+            lines.append(ChatLine(
+                role: idx.isMultiple(of: 2) ? "user" : "assistant",
+                text: "历史消息 #\(idx) 用于撑满首屏并测试静止态展开不跳底。",
+                date: base.addingTimeInterval(Double(idx * 10)),
+                origin: .host
+            ))
+        }
+        lines.append(ChatLine(
+            role: "trace",
+            text: trace.summaryTitle,
+            date: base.addingTimeInterval(130),
+            origin: .host,
+            codexTurnID: trace.turnID,
+            turnSequence: 0,
+            turnTrace: trace
+        ))
+        lines.append(ChatLine(
+            role: "assistant",
+            text: "排查完成，已经定位并修复全部问题。",
+            date: base.addingTimeInterval(131),
+            origin: .host,
+            codexTurnID: trace.turnID,
+            turnSequence: 1
+        ))
+
+        let (window, hostVC, chat) = makeHarness(lines: lines)
+        defer { window.isHidden = true; window.rootViewController = nil; _ = hostVC; chat.localSend = nil }
+
+        if let room = chat.room {
+            chat.receive(ChatPacket(
+                kind: "threadSettingsChanged",
+                room: room,
+                project: "p1",
+                thread: "th-desktop",
+                threadSettings: ChatThreadLiveSettings(threadID: "th-desktop", ownerKind: "desktop")
+            ))
+        }
+        await pumpLayout(window, duration: 0.55)
+
+        // Desktop lock banner must not exist in the simplified UI.
+        XCTAssertNil(findLabel(containing: "桌面占用中", in: window))
+
+        let scroll = try XCTUnwrap(findScrollView(in: window))
+        let collapsedContentHeight = scroll.contentSize.height
+        // Wait past the initial 0.45s entry snap window so the timeline is idle.
+        try await Task.sleep(for: .milliseconds(550))
+        let offsetBeforeExpand = scroll.contentOffset.y
+
+        // Expand the completed trace card.
+        chat.toggleTraceExpansion(turnID: trace.turnID, trace: trace)
+        XCTAssertEqual(chat.traceManualExpansion[trace.turnID], true)
+        await pumpLayout(window, duration: 0.4)
+
+        // Expanding the trace must immediately grow the content height (showing reasoning detail directly)
+        // and must NOT force-jump the scroll offset to the bottom while idle.
+        XCTAssertGreaterThan(scroll.contentSize.height, collapsedContentHeight + 60)
+        XCTAssertEqual(scroll.contentOffset.y, offsetBeforeExpand, accuracy: 8)
+
+        // Collapse again.
+        chat.toggleTraceExpansion(turnID: trace.turnID, trace: trace)
+        XCTAssertEqual(chat.traceManualExpansion[trace.turnID], false)
+        await pumpLayout(window, duration: 0.35)
+        XCTAssertLessThan(scroll.contentSize.height, collapsedContentHeight + 20)
     }
 }
 

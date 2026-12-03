@@ -468,6 +468,26 @@ struct StudioCLIError: Error {
             || lowered.contains("thread not found")
             || (code == -32600 && lowered.contains("not found"))
     }
+    var isNoActiveTurn: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("no active turn")
+            || lowered.contains("noactive")
+            || lowered.contains("expectedturnmismatch")
+            || lowered.contains("expected turn")
+            || lowered.contains("turn mismatch")
+            || lowered.contains("turn is not active")
+    }
+    var isActiveTurnNotSteerable: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("not steerable")
+            || lowered.contains("activeturnnotsteerable")
+            || lowered.contains("cannot steer")
+            || lowered.contains("steer is not supported")
+    }
+    var isAlreadyRunningTurn: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("active turn") && (lowered.contains("already") || lowered.contains("in progress"))
+    }
 }
 
 struct StudioCLIThreadSnapshot: Sendable {
@@ -1682,9 +1702,9 @@ final class StudioCLI: @unchecked Sendable {
         return nil
     }
 
-    func readThread(_ threadID: String) throws -> StudioCLIThreadSnapshot {
+    func readThread(_ threadID: String, chatSync: Bool = false) throws -> StudioCLIThreadSnapshot {
         try initialize()
-        return try readThreadOnOpenConnection(threadID)
+        return try readThreadOnOpenConnection(threadID, chatSync: chatSync)
     }
 
     /// The current turn can acquire more visible items without changing its ID.

@@ -521,18 +521,9 @@ private struct ChatDiffContent: View {
             Button("清空") { comments.removeAll() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-            if chat.isCurrentTurnRunning {
-                Button("插话") { sendReview(to: chat, steer: true) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                Button("排队发回") { sendReview(to: chat, steer: false) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-            } else {
-                Button("发回 Codex") { sendReview(to: chat, steer: false) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-            }
+            Button("发送评审意见") { sendReview(to: chat) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -540,14 +531,10 @@ private struct ChatDiffContent: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    private func sendReview(to chat: ProjectChatClient, steer: Bool) {
+    private func sendReview(to chat: ProjectChatClient) {
         let prompt = ChatInlineReviewComment.buildReviewPrompt(comments)
         guard !prompt.isEmpty else { return }
-        if steer {
-            chat.steerTurn(prompt)
-        } else {
-            chat.post(prompt)
-        }
+        chat.post(prompt)
         comments.removeAll()
         onReviewSent?()
     }

@@ -7,7 +7,7 @@ enum ChatCommand: String, CaseIterable, Identifiable {
     case sync, new, project, threads, sh, status, clear, diff
     case model, effort, permissions, git, cancel
     case call, desktop, files, received, diag, settings, help
-    case plan, goal, compact, fork, side, review, worktree, takeover
+    case plan, goal, compact, fork, side, review, worktree
 
     static let menuItems: [ChatCommand] = [
         .sync, .new, .worktree, .project, .threads, .plan, .goal, .review, .git, .permissions, .model, .effort, .sh, .call, .desktop, .status, .clear, .help
@@ -45,7 +45,6 @@ enum ChatCommand: String, CaseIterable, Identifiable {
         case .side: "发起不污染主线的旁路提问"
         case .review: "发起 Codex 代码审查"
         case .worktree: "在隔离 Worktree 新建会话"
-        case .takeover: "分叉接管桌面占锁会话"
         }
     }
 
@@ -78,7 +77,6 @@ enum ChatCommand: String, CaseIterable, Identifiable {
         case .side: "bubble.left.and.text.bubble.right.fill"
         case .review: "eye.fill"
         case .worktree: "arrow.triangle.branch"
-        case .takeover: "bolt.horizontal.circle.fill"
         }
     }
 
@@ -101,7 +99,7 @@ enum ChatCommand: String, CaseIterable, Identifiable {
         case .plan: Color.indigo
         case .goal: Color.orange
         case .compact: Color.teal
-        case .fork, .takeover: Color.purple
+        case .fork: Color.purple
         case .side: Color.blue
         case .review: Color(red: 0.14, green: 0.64, blue: 0.52)
         case .worktree: Color(red: 0.18, green: 0.58, blue: 0.88)
@@ -145,7 +143,6 @@ enum ChatCommand: String, CaseIterable, Identifiable {
             "/side <问题> · 旁路提问（不写入主对话）",
             "/compact · 压缩会话上下文",
             "/fork · 分叉当前会话",
-            "/takeover · 接管桌面占锁会话",
             "/model · 切换 Mac 默认模型",
             "/effort · 切换推理档位",
             "/permissions · 设置访问权限与审批",

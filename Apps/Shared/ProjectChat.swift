@@ -488,9 +488,6 @@ struct ChatPacket: Codable {
             $0.isStreaming == true || ($0.role == "trace" && $0.turnTrace?.turnStatus == .running)
         }
     }
-    var isDesktopLockedSession: Bool {
-        currentRoomSettings?.ownerKind == "desktop"
-    }
     struct ModelRequestError: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -1755,7 +1752,7 @@ struct ChatPacket: Codable {
         case "rejected":
             outbox.removeAll { $0.request == p.request }
             withdrawRejected(p.request, in: p.room)
-            toast = p.text ?? "桌面 Codex 正在使用此会话"
+            toast = p.text ?? "消息发送失败"
         case "fileSignal":
             if let raw = p.text { onFileSignal?(raw) }
         case "shellClosed":
@@ -3305,10 +3302,6 @@ struct ProjectChatView: View {
             ChatApprovalBar(chat: chat)
             ChatQueueStripView(
                 items: chat.currentQueuedItems,
-                onSteerItem: chat.isCurrentTurnRunning ? { item in
-                    chat.performQueueAction(.init(action: .delete, submissionID: item.id))
-                    chat.steerTurn(item.text)
-                } : nil,
                 onDeleteItem: { item in
                     chat.performQueueAction(.init(action: .delete, submissionID: item.id))
                 },
@@ -3325,7 +3318,7 @@ struct ProjectChatView: View {
                         .accessibilityLabel("添加附件").disabled(importing || !chat.ready || chat.workspaceScope == nil)
                 }
                 TextField("消息", text: $draft, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...5)
-                if chat.isCurrentTurnRunning && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if chat.isCurrentTurnRunning {
                     Button {
                         chat.interruptTurn()
                     } label: {
@@ -3333,17 +3326,6 @@ struct ProjectChatView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("停止当前轮次")
-                } else if chat.isCurrentTurnRunning {
-                    Button {
-                        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { return }
-                        chat.steerTurn(text)
-                        draft = ""
-                    } label: {
-                        Text("插话").font(.callout.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!chat.ready || chat.room == nil || draft.utf8.count > 16000)
                 }
                 Button {
                     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3367,8 +3349,6 @@ struct ProjectChatView: View {
                     } else if text.hasPrefix("/review") {
                         let arg = String(text.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
                         chat.performSlashAction(.init(command: .review, argument: arg.isEmpty ? nil : arg))
-                    } else if text == "/takeover" {
-                        chat.performSlashAction(.init(command: .takeover))
                     }
                     else { chat.post(text) }
                     draft = ""

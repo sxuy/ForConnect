@@ -280,6 +280,13 @@ private extension StudioCLIThreadSnapshot.LineItem {
             enqueueDelivery(packet, to: device)
         }
     }
+    private func deliverUserLineAcrossThread(_ line: ChatLine, sourceRoomID: UUID, excluding excludedDevice: String? = nil, turnID: String? = nil) {
+        deliverLine(line, to: sourceRoomID, excluding: excludedDevice, turnID: turnID)
+        guard let sourceRoom = rooms[sourceRoomID], let thread = sourceRoom.thread, !thread.isEmpty else { return }
+        for target in rooms.values where target.id != sourceRoomID && target.thread == thread && target.project == sourceRoom.project {
+            deliverLine(line, to: target.id, excluding: excludedDevice, turnID: turnID)
+        }
+    }
     private func deliverThreadUpdate(for roomID: UUID, turnID: String? = nil, clientMessageID: UUID? = nil) {
         guard let room = rooms[roomID] else { return }
         for device in room.members {
@@ -289,7 +296,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
         }
         if let thread = room.thread {
             for target in rooms.values where target.id != roomID && target.thread == thread && target.project == room.project {
-                for device in target.members.intersection(workspaceDevices) {
+                for device in target.members {
                     send(ChatPacket(kind: "threadUpdated", room: target.id, project: room.project, thread: thread), to: device)
                 }
             }
@@ -633,6 +640,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                             self.send(ChatPacket(kind: "threadSettingsChanged", room: id, project: room.project, thread: thread, threadSettings: settings), to: device)
                         }
                         self.send(ChatPacket(kind: "queueUpdated", room: id, project: room.project, thread: thread, queueItems: queue), to: device)
+                        self.pushActiveSnapshot(for: id, thread: thread, to: device)
                     }
                 }
             }
@@ -645,7 +653,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                   let text = p.text, !text.isEmpty, text.utf8.count <= 16000,
                   let project = catalog[room.project] else { return }
             send(ChatPacket(kind: "ack", request: p.request), to: device)
-            deliverLine(ChatLine(id: p.request, role: "user", text: text), to: id, excluding: device)
+            deliverUserLineAcrossThread(ChatLine(id: p.request, role: "user", text: text), sourceRoomID: id, excluding: device)
             if let active = activeCall(in: id) {
                 if active.realtimeReady {
                     if active.bridge?.sendUserText(text) == true {
@@ -670,7 +678,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                   let project = catalog[room.project] else { return }
             let msgID = p.clientMessageID ?? p.request
             send(ChatPacket(kind: "ack", request: msgID, room: id), to: device)
-            deliverLine(ChatLine(id: msgID, role: "user", text: text, codexTurnID: p.turnID), to: id, excluding: device)
+            deliverUserLineAcrossThread(ChatLine(id: msgID, role: "user", text: text, codexTurnID: p.turnID), sourceRoomID: id, excluding: device)
             guard let thread = room.thread, !thread.isEmpty else {
                 submitToBroker(roomID: id, projectKey: room.project, cwd: room.cwdOverride ?? project.directory, text: text, imagePaths: [], audioPaths: [], requestID: msgID, fromDevice: device)
                 return
@@ -681,7 +689,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                     try await self.broker.steer(threadID: thread, expectedTurnID: p.turnID, text: text, clientMessageID: msgID)
                 } catch {
                     let reason = (error as? StudioCLIError)?.message ?? error.localizedDescription
-                    self.deliverLine(ChatLine(role: "system", text: "插话发送失败：\(reason)"), to: id)
+                    self.deliverLine(ChatLine(role: "system", text: "发送失败：\(reason)"), to: id)
                 }
             }
         case "interruptTurn":
@@ -1185,7 +1193,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                     rpc.close()
                 }
                 defer { watchdog.cancel(); rpc.close() }
-                return try? rpc.readThread(thread)
+                return try? rpc.readThread(thread, chatSync: true)
             }.value
             guard let self, var room = rooms[roomID], room.members.contains(device) else { return }
             if let snapshot, room.thread == thread, activeCall(in: roomID) == nil {
@@ -1255,6 +1263,53 @@ private extension StudioCLIThreadSnapshot.LineItem {
                     }
                 }
             }
+            self.pushActiveSnapshot(for: roomID, thread: thread, to: device)
+        }
+    }
+    private func pushActiveSnapshot(for roomID: UUID, thread: String, to device: String) {
+        guard let room = rooms[roomID], room.members.contains(device),
+              let active = broker.cachedActiveSnapshot(for: thread) else { return }
+        let settings = broker.cachedSettings(for: thread)
+        send(
+            ChatPacket(
+                kind: "turnStateChanged",
+                room: roomID,
+                project: room.project,
+                thread: thread,
+                turnID: active.turnID,
+                threadSettings: settings
+            ),
+            to: device
+        )
+        if let trace = active.trace {
+            send(
+                ChatPacket(
+                    kind: "traceUpdated",
+                    room: roomID,
+                    project: room.project,
+                    text: room.name,
+                    thread: thread,
+                    turnID: trace.turnID,
+                    turnTrace: trace
+                ),
+                to: device
+            )
+        }
+        if let assistant = active.streamingAssistant, !assistant.text.isEmpty {
+            let line = ChatLine(
+                id: ChatLine.deterministicID(threadID: thread, turnID: active.turnID, sequence: 1, role: "assistant"),
+                role: "assistant",
+                text: assistant.text,
+                origin: .host,
+                codexTurnID: active.turnID,
+                turnSequence: 1,
+                codexItemID: assistant.itemID,
+                isStreaming: true
+            )
+            enqueueDelivery(
+                ChatPacket(kind: "lines", room: roomID, project: room.project, text: room.name, lines: [line], thread: thread, turnID: active.turnID),
+                to: device
+            )
         }
     }
     private func deliverText(_ text: String, role: String, to room: UUID, turnID: String? = nil, replyPreview: Bool = false) {
@@ -1427,7 +1482,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                     turnID: turnID,
                     threadSettings: settings
                 )
-                for member in target.members.intersection(workspaceDevices) {
+                for member in target.members {
                     send(statePacket, to: member)
                 }
                 if let settings {
@@ -1444,6 +1499,24 @@ private extension StudioCLIThreadSnapshot.LineItem {
                 }
             }
 
+        case .userMessage(let threadID, let turnID, let clientMessageID, let text, let imageNames):
+            let attachment: ChatAttachmentMeta? = imageNames.isEmpty
+                ? nil
+                : ChatAttachmentMeta(kind: "photo", names: imageNames, totalBytes: 0)
+            let lineID = clientMessageID ?? ChatLine.deterministicID(threadID: threadID, turnID: turnID, sequence: 0, role: "user")
+            let line = ChatLine(
+                id: lineID,
+                role: "user",
+                text: text,
+                attachment: attachment,
+                origin: .host,
+                codexTurnID: turnID,
+                turnSequence: 0
+            )
+            for target in roomsMatching(threadID: threadID) {
+                deliverLine(line, to: target.id, turnID: turnID)
+            }
+
         case .streamDelta(let threadID, let payload):
             for target in roomsMatching(threadID: threadID) {
                 let packet = ChatPacket(
@@ -1455,7 +1528,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                     turnID: payload.turnID,
                     streamDelta: payload
                 )
-                for member in target.members.intersection(workspaceDevices) {
+                for member in target.members {
                     send(packet, to: member)
                 }
             }
@@ -1492,7 +1565,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
                     turnID: nil,
                     threadSettings: settings
                 )
-                for member in target.members.intersection(workspaceDevices) {
+                for member in target.members {
                     send(statePacket, to: member)
                 }
                 deliverThreadUpdate(for: target.id, turnID: turnID)
@@ -1509,7 +1582,7 @@ private extension StudioCLIThreadSnapshot.LineItem {
             )
             for target in roomsMatching(threadID: threadID) {
                 let update = ChatPacket(kind: "turnChanges", room: target.id, project: target.project, lines: [line], thread: threadID)
-                for member in target.members.intersection(workspaceDevices) {
+                for member in target.members {
                     send(update, to: member)
                 }
             }

@@ -1247,4 +1247,116 @@ import XCTest
         XCTAssertEqual(answerPacket.accepted, true)
         XCTAssertTrue(client.approvals.isEmpty)
     }
+
+    func testNormalizerHandlesRolloutDictFileChangesAndShellCommandArray() {
+        let fileChangeRaw: [String: Any] = [
+            "type": "FileChange",
+            "id": "toolu_patch_1",
+            "changes": [
+                "/repo/Apps/Host/HostCodexBroker.swift": [
+                    "type": "update",
+                    "unified_diff": "@@ -1,1 +1,1 @@\n-old\n+new"
+                ]
+            ]
+        ]
+        if case .traceStep(let step) = CodexItemNormalizer.normalize(fileChangeRaw).kind {
+            XCTAssertEqual(step.kind, .fileChange)
+            XCTAssertEqual(step.title, "修改 HostCodexBroker.swift")
+            XCTAssertTrue(step.detail.contains("/repo/Apps/Host/HostCodexBroker.swift"))
+            XCTAssertTrue(step.detail.contains("+new"))
+        } else {
+            XCTFail("Expected fileChange traceStep")
+        }
+
+        let cmdRaw: [String: Any] = [
+            "type": "CommandExecution",
+            "id": "toolu_cmd_1",
+            "command": ["/bin/zsh", "-lc", "swift test --filter Sync"],
+            "aggregated_output": "Test Suite passed",
+            "exit_code": 0
+        ]
+        if case .traceStep(let step) = CodexItemNormalizer.normalize(cmdRaw).kind {
+            XCTAssertEqual(step.kind, .commandExecution)
+            XCTAssertEqual(step.title, "swift test --filter Sync")
+            XCTAssertTrue(step.detail.contains("$ swift test --filter Sync"))
+            XCTAssertTrue(step.detail.contains("Test Suite passed"))
+        } else {
+            XCTFail("Expected commandExecution traceStep")
+        }
+
+        XCTAssertTrue(ChatPacketFragment.kinds.contains("threadDelta"))
+    }
+
+    func testSameThreadRealtimeSyncAndMidStreamUnifiedSend() throws {
+        let client = ProjectChatClient()
+        var sent: [ChatPacket] = []
+        client.ready = true
+        client.localSend = { sent.append($0) }
+        client.receive(ChatPacket(kind: "catalog", choices: [.init(id: "proj-a", name: "Alpha")], supportsLiveStream: true))
+        client.open(project: "proj-a")
+        let roomID = try XCTUnwrap(client.room)
+        client.receive(ChatPacket(kind: "opened", room: roomID, project: "proj-a", text: "Alpha", thread: "th-shared"))
+
+        // Host starts a turn and streams user message + reasoning + assistant output to Client.
+        let hostUserID = UUID()
+        client.receive(ChatPacket(
+            kind: "turnStateChanged",
+            room: roomID,
+            project: "proj-a",
+            thread: "th-shared",
+            turnID: "turn-1",
+            threadSettings: ChatThreadLiveSettings(threadID: "th-shared", activeTurnID: "turn-1", ownerKind: "desktop")
+        ))
+        XCTAssertTrue(client.isCurrentTurnRunning)
+
+        client.receive(ChatPacket(
+            kind: "lines",
+            room: roomID,
+            project: "proj-a",
+            lines: [ChatLine(id: hostUserID, role: "user", text: "桌面端发出的问题", origin: .host, codexTurnID: "turn-1", turnSequence: 0)],
+            thread: "th-shared",
+            turnID: "turn-1"
+        ))
+        client.receive(ChatPacket(
+            kind: "streamDelta",
+            room: roomID,
+            project: "proj-a",
+            thread: "th-shared",
+            turnID: "turn-1",
+            streamDelta: ChatStreamDeltaPayload(turnID: "turn-1", itemID: "rs-1", seq: 1, target: .reasoningText, delta: "正在定位代码路径")
+        ))
+        client.receive(ChatPacket(
+            kind: "streamDelta",
+            room: roomID,
+            project: "proj-a",
+            thread: "th-shared",
+            turnID: "turn-1",
+            streamDelta: ChatStreamDeltaPayload(turnID: "turn-1", itemID: "msg-1", seq: 2, target: .finalMessage, delta: "已同步流式回复")
+        ))
+
+        XCTAssertTrue(client.lines.contains(where: { $0.id == hostUserID && $0.role == "user" && $0.text == "桌面端发出的问题" }))
+        XCTAssertTrue(client.lines.contains(where: { $0.role == "trace" && $0.turnTrace?.steps.first?.detail.contains("正在定位代码路径") == true }))
+        XCTAssertTrue(client.lines.contains(where: { $0.role == "assistant" && $0.text == "已同步流式回复" && $0.isStreaming == true }))
+
+        // Client can send directly while Host turn is running, staying on the same thread.
+        client.post("中途追加一个要求")
+        let textPacket = try XCTUnwrap(sent.last(where: { $0.kind == "text" }))
+        XCTAssertEqual(textPacket.thread, "th-shared")
+        XCTAssertEqual(textPacket.text, "中途追加一个要求")
+        XCTAssertEqual(client.thread, "th-shared")
+
+        // Turn completes and trace automatically collapses by default.
+        client.receive(ChatPacket(
+            kind: "turnStateChanged",
+            room: roomID,
+            project: "proj-a",
+            text: "completed",
+            thread: "th-shared",
+            turnID: nil,
+            threadSettings: ChatThreadLiveSettings(threadID: "th-shared", activeTurnID: nil, ownerKind: "ours")
+        ))
+        XCTAssertFalse(client.isCurrentTurnRunning)
+        let traceLine = try XCTUnwrap(client.lines.first(where: { $0.role == "trace" }))
+        XCTAssertEqual(traceLine.turnTrace?.collapsedByDefault, true)
+    }
 }

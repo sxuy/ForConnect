@@ -115,6 +115,15 @@ struct BotChatView: View {
         VStack(spacing: 0) {
             liveStatusBanners
             messages
+                .overlay {
+                    if showMenu {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.snappy(duration: 0.18)) { showMenu = false }
+                            }
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if !activeOverlayCommands.isEmpty {
                         commandPopup(items: activeOverlayCommands)
@@ -213,29 +222,6 @@ struct BotChatView: View {
                 } : nil
             )
         }
-        if chat.isDesktopLockedSession {
-            HStack(spacing: 8) {
-                Image(systemName: "desktopcomputer")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Text("桌面占用中，新消息将自动排队")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("接管") {
-                    chat.performSlashAction(.init(command: .takeover))
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
-                .tint(.orange)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .bottom) { Divider() }
-        }
     }
 
     @ViewBuilder private var queueStrip: some View {
@@ -243,10 +229,6 @@ struct BotChatView: View {
         if !queue.isEmpty {
             ChatQueueStripView(
                 items: queue,
-                onSteerItem: chat.isCurrentTurnRunning ? { item in
-                    chat.performQueueAction(.init(action: .delete, submissionID: item.id))
-                    chat.steerTurn(item.text)
-                } : nil,
                 onDeleteItem: { item in
                     chat.performQueueAction(.init(action: .delete, submissionID: item.id))
                 },
@@ -307,18 +289,11 @@ struct BotChatView: View {
                     ChatScrollKeeper(
                         snapToken: snapScrollToken,
                         animateToken: animateScrollToken,
-                        viewportHeight: outerGeo.size.height
+                        viewportHeight: outerGeo.size.height,
+                        autoFollowGrowth: chat.isCurrentTurnRunning || awaitingSince != nil
                     )
                 )
             }
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    if showMenu {
-                        withAnimation(.snappy(duration: 0.18)) { showMenu = false }
-                    }
-                }
-            )
             .modifier(ChatHistoryScroll(chat: chat))
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
@@ -590,7 +565,7 @@ struct BotChatView: View {
 
             let isRunning = chat.isCurrentTurnRunning
             let hasDraft = !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            TextField(isRunning ? "输入消息（自动排队或插话）" : "输入消息", text: draftBinding, axis: .vertical)
+            TextField("输入消息", text: draftBinding, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($focused)
                 .padding(.horizontal, 12).padding(.vertical, 7)
@@ -604,34 +579,15 @@ struct BotChatView: View {
                     }
                 }
 
-            if isRunning {
-                if hasDraft {
-                    Button {
-                        let draft = chat.draft
-                        showMenu = false
-                        chat.steerTurn(draft)
-                    } label: {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Color.orange, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("插话（Steer）")
-                    .disabled(chat.draft.utf8.count > 16000)
-
-                    Button(action: send) {
-                        Image(systemName: "text.badge.plus")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(ChatTheme.accent, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("加入队列")
-                    .disabled(chat.draft.utf8.count > 16000)
+            if hasDraft {
+                Button(action: send) {
+                    Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: 34, height: 34).background(ChatTheme.accent, in: Circle())
                 }
+                .buttonStyle(.plain).accessibilityLabel("发送")
+                .disabled(chat.draft.utf8.count > 16000)
+            }
+            if isRunning {
                 Button {
                     chat.interruptTurn()
                 } label: {
@@ -643,13 +599,6 @@ struct BotChatView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("停止当前轮次")
-            } else if hasDraft {
-                Button(action: send) {
-                    Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
-                        .frame(width: 34, height: 34).background(ChatTheme.accent, in: Circle())
-                }
-                .buttonStyle(.plain).accessibilityLabel("发送")
-                .disabled(chat.draft.utf8.count > 16000)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 7)
@@ -684,7 +633,9 @@ struct BotChatView: View {
         }
         guard text.utf8.count <= 16000 else { return }
         chat.post(text)
-        awaitingSince = Date()
+        if !chat.isCurrentTurnRunning {
+            awaitingSince = Date()
+        }
     }
 
     private func openTerminalSession(_ initialCommand: String?) {
@@ -747,8 +698,6 @@ struct BotChatView: View {
             chat.performSlashAction(.init(command: .compact))
         case .fork:
             chat.performSlashAction(.init(command: .fork))
-        case .takeover:
-            chat.performSlashAction(.init(command: .takeover))
         case .review:
             chat.performSlashAction(.init(command: .review, argument: argument.isEmpty ? nil : argument))
         case .side:
