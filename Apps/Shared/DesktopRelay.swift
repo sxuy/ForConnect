@@ -44,7 +44,6 @@ import ForConnectCore
     let transport: RelayTransport
     let chats = ProjectChatHost()
     let files = FileTransferHost()
-    var onIM: ((RelayMessage) -> Void)?
     var onPeer: ((DesktopSignal) -> Void)?
     var onReady: (() -> Void)?
     var onDisconnect: (() -> Void)?
@@ -145,7 +144,6 @@ import ForConnectCore
         files.stop(); chats.disconnected(); let old = wires; wires.removeAll(); sessions.removeAll(); old.values.forEach { $0.cancel() }
     }
     private func receive(_ message: RelayMessage) {
-        if ["imStatus","imTask","imAck"].contains(message.type) { onIM?(message); return }
         if message.type == "chatPeerOffline", let id = message.from {
             sessions.removeValue(forKey: "chat:" + id)?.reset(); chats.detach(id); return
         }
