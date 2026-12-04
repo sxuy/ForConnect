@@ -100,11 +100,37 @@ struct ChatTraceStep: Codable, Identifiable, Equatable, Sendable {
         self.completedAtMs = completedAtMs
     }
 
-    static func trimOutput(_ text: String) -> String {
-        guard text.utf8.count > maxOutputUTF8Bytes else { return text }
-        let suffixBytes = text.utf8.suffix(maxOutputUTF8Bytes)
+    static func trimOutput(_ text: String, maxUTF8Bytes: Int = maxOutputUTF8Bytes) -> String {
+        guard text.utf8.count > maxUTF8Bytes else { return text }
+        if text.hasPrefix("$ "), let newlineIdx = text.firstIndex(of: "\n") {
+            let commandLine = String(text[..<newlineIdx])
+            let remainingBody = String(text[text.index(after: newlineIdx)...])
+            let reserved = commandLine.utf8.count + 24
+            if reserved < maxUTF8Bytes {
+                let bodyBudget = maxUTF8Bytes - reserved
+                let tail = String(decoding: remainingBody.utf8.suffix(bodyBudget), as: UTF8.self)
+                return "\(commandLine)\n…（已省略较早输出）\n\(tail)"
+            }
+        }
+        let suffixBytes = text.utf8.suffix(maxUTF8Bytes)
         let tail = String(decoding: suffixBytes, as: UTF8.self)
         return "…（已省略较早输出）\n" + tail
+    }
+
+    var displaySymbolName: String {
+        if kind == .commandExecution {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("已在 ") || trimmed.hasPrefix("已搜索") || trimmed.hasPrefix("搜索") {
+                return "magnifyingglass"
+            }
+            if trimmed.hasPrefix("已读取 ") || trimmed.hasPrefix("读取 ") {
+                return "doc.text"
+            }
+            if trimmed.hasPrefix("已浏览") || trimmed.hasPrefix("浏览") {
+                return "folder"
+            }
+        }
+        return kind.symbolName
     }
 
     var displayTitle: String {
@@ -139,6 +165,8 @@ struct ChatTraceStep: Codable, Identifiable, Equatable, Sendable {
 
 struct ChatTurnTrace: Codable, Equatable, Sendable {
     var turnID: String
+    var segmentIndex: Int
+    var turnSequence: Int
     var steps: [ChatTraceStep]
     var startedAtMs: Int64?
     var completedAtMs: Int64?
@@ -148,6 +176,8 @@ struct ChatTurnTrace: Codable, Equatable, Sendable {
 
     init(
         turnID: String,
+        segmentIndex: Int = 0,
+        turnSequence: Int = 0,
         steps: [ChatTraceStep] = [],
         startedAtMs: Int64? = nil,
         completedAtMs: Int64? = nil,
@@ -156,6 +186,8 @@ struct ChatTurnTrace: Codable, Equatable, Sendable {
         revision: Int = 0
     ) {
         self.turnID = turnID
+        self.segmentIndex = segmentIndex
+        self.turnSequence = turnSequence
         self.steps = steps
         self.startedAtMs = startedAtMs
         self.completedAtMs = completedAtMs
@@ -164,8 +196,33 @@ struct ChatTurnTrace: Codable, Equatable, Sendable {
         self.revision = revision
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case turnID, segmentIndex, turnSequence, steps, startedAtMs, completedAtMs, turnStatus, hasFinalAnswer, revision
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        turnID = try c.decode(String.self, forKey: .turnID)
+        segmentIndex = try c.decodeIfPresent(Int.self, forKey: .segmentIndex) ?? 0
+        turnSequence = try c.decodeIfPresent(Int.self, forKey: .turnSequence) ?? 0
+        steps = try c.decodeIfPresent([ChatTraceStep].self, forKey: .steps) ?? []
+        startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs)
+        completedAtMs = try c.decodeIfPresent(Int64.self, forKey: .completedAtMs)
+        turnStatus = try c.decodeIfPresent(ChatTraceStepStatus.self, forKey: .turnStatus) ?? .completed
+        hasFinalAnswer = try c.decodeIfPresent(Bool.self, forKey: .hasFinalAnswer) ?? false
+        revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 0
+    }
+
+    var expansionKey: String {
+        segmentIndex == 0 ? turnID : "\(turnID)#seg\(segmentIndex)"
+    }
+
     var collapsedByDefault: Bool {
         hasFinalAnswer || turnStatus != .running
+    }
+
+    var isActivelyRunning: Bool {
+        !collapsedByDefault && turnStatus == .running
     }
 
     var toolStepCount: Int {
@@ -174,6 +231,96 @@ struct ChatTurnTrace: Codable, Equatable, Sendable {
 
     var reasoningCount: Int {
         steps.filter { $0.kind == .reasoning }.count
+    }
+
+    private var stepCategories: (search: Bool, read: Bool, command: Bool, fileChange: Bool, web: Bool, mcp: Bool, reasoning: Bool, plan: Bool) {
+        var hasSearch = false
+        var hasRead = false
+        var hasCommand = false
+        var hasFileChange = false
+        var hasWeb = false
+        var hasMCP = false
+        var hasReasoning = false
+        var hasPlan = false
+        for step in steps {
+            switch step.kind {
+            case .commandExecution:
+                let t = step.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if t.hasPrefix("已在 ") || t.hasPrefix("已搜索") || t.hasPrefix("搜索") {
+                    hasSearch = true
+                } else if t.hasPrefix("已读取 ") || t.hasPrefix("读取 ") || t.hasPrefix("已浏览") || t.hasPrefix("浏览") {
+                    hasRead = true
+                } else {
+                    hasCommand = true
+                }
+            case .fileChange:
+                hasFileChange = true
+            case .webSearch:
+                hasWeb = true
+            case .mcpToolCall, .dynamicToolCall, .collabAgent, .review, .compaction:
+                hasMCP = true
+            case .reasoning:
+                hasReasoning = true
+            case .plan:
+                hasPlan = true
+            case .commentary:
+                break
+            }
+        }
+        return (hasSearch, hasRead, hasCommand, hasFileChange, hasWeb, hasMCP, hasReasoning, hasPlan)
+    }
+
+    var headerSymbolName: String {
+        switch turnStatus {
+        case .failed:
+            return "exclamationmark.triangle.fill"
+        case .interrupted:
+            return "stop.circle.fill"
+        case .running, .completed:
+            let cat = stepCategories
+            if cat.search || cat.read { return "magnifyingglass" }
+            if cat.command { return "terminal" }
+            if cat.fileChange { return "doc.badge.gearshape" }
+            if cat.web { return "globe" }
+            if cat.mcp { return "puzzlepiece.extension" }
+            if cat.plan { return "checklist" }
+            return "sparkles"
+        }
+    }
+
+    var runningStatusText: String {
+        if let running = steps.last(where: { $0.status == .running }) ?? steps.last {
+            switch running.kind {
+            case .reasoning:
+                return "正在思考…"
+            case .plan:
+                return "正在制定计划…"
+            case .commandExecution:
+                let title = running.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if title.hasPrefix("已在 ") || title.hasPrefix("已搜索") || title.hasPrefix("搜索") {
+                    return "正在搜索代码…"
+                }
+                if title.hasPrefix("已读取 ") || title.hasPrefix("读取 ") {
+                    return "正在读取文件…"
+                }
+                return "正在运行命令…"
+            case .fileChange:
+                return "正在修改文件…"
+            case .webSearch:
+                return "正在检索网页…"
+            case .mcpToolCall, .dynamicToolCall:
+                return "正在调用工具…"
+            case .collabAgent:
+                return "正在协作处理…"
+            case .review:
+                return "正在代码审查…"
+            case .compaction:
+                return "正在压缩上下文…"
+            case .commentary:
+                return "正在回复…"
+            }
+        }
+        return "正在思考…"
     }
 
     var totalDurationText: String? {
@@ -191,12 +338,33 @@ struct ChatTurnTrace: Codable, Equatable, Sendable {
 
     var summaryTitle: String {
         let total = steps.count
-        let tools = toolStepCount
         if !collapsedByDefault {
             if let running = steps.last(where: { $0.status == .running }) ?? steps.last {
-                return "\(running.kind.defaultLabel)中 · \(max(1, total)) 步"
+                switch running.kind {
+                case .reasoning:
+                    return "正在思考"
+                case .plan:
+                    return "正在制定计划"
+                case .commandExecution:
+                    let title = running.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if title.hasPrefix("已在 ") || title.hasPrefix("已搜索") || title.hasPrefix("搜索") {
+                        return "正在搜索文件"
+                    }
+                    if title.hasPrefix("已读取 ") || title.hasPrefix("读取 ") {
+                        return "正在读取文件"
+                    }
+                    return "正在运行命令"
+                case .fileChange:
+                    return "正在修改文件"
+                case .webSearch:
+                    return "正在检索网页"
+                case .mcpToolCall, .dynamicToolCall:
+                    return "正在调用工具"
+                default:
+                    return "正在\(running.kind.defaultLabel)"
+                }
             }
-            return "正在思考…"
+            return "正在思考"
         }
         let prefix: String
         switch turnStatus {
@@ -205,23 +373,41 @@ struct ChatTurnTrace: Codable, Equatable, Sendable {
         case .failed:
             prefix = "执行未完成"
         case .running, .completed:
-            if tools > 0 && reasoningCount > 0 {
-                prefix = "已思考并执行 \(total) 步"
-            } else if tools > 0 {
-                prefix = "已执行 \(tools) 项工具操作"
-            } else if total > 0 {
-                prefix = "已完成思考（\(total) 步）"
+            let cat = stepCategories
+            let inspectedFiles = cat.read || cat.search
+            if inspectedFiles && cat.command && cat.fileChange {
+                prefix = "已读取文件运行命令并修改文件"
+            } else if inspectedFiles && cat.command {
+                prefix = "已读取文件运行了命令"
+            } else if inspectedFiles && cat.fileChange {
+                prefix = "已读取并修改了文件"
+            } else if cat.command && cat.fileChange {
+                prefix = "已运行命令并修改了文件"
+            } else if cat.search && cat.read {
+                prefix = "已搜索并读取了文件"
+            } else if cat.search {
+                prefix = "已搜索文件"
+            } else if cat.read {
+                prefix = "已读取文件"
+            } else if cat.fileChange {
+                prefix = "已修改文件"
+            } else if cat.command {
+                prefix = "已运行命令"
+            } else if cat.web {
+                prefix = "已检索网页"
+            } else if cat.mcp {
+                prefix = "已调用工具"
+            } else if cat.plan {
+                prefix = "已制定执行计划"
+            } else if cat.reasoning || total > 0 {
+                prefix = "已思考"
             } else {
                 prefix = "已完成处理"
             }
         }
         if turnStatus == .interrupted || turnStatus == .failed {
-            let stepNote = total > 0 ? " · \(total) 步" : ""
-            if let dur = totalDurationText { return "\(prefix)\(stepNote) · \(dur)" }
-            return "\(prefix)\(stepNote)"
-        }
-        if let dur = totalDurationText {
-            return "\(prefix) · 耗时 \(dur)"
+            if let dur = totalDurationText { return "\(prefix) · \(dur)" }
+            return prefix
         }
         return prefix
     }
@@ -245,9 +431,8 @@ struct ChatTurnTrace: Codable, Equatable, Sendable {
         if startedAtMs == nil, let s = payload.startedAtMs { startedAtMs = s }
         let kind: ChatTraceStepKind? = {
             switch payload.target {
-            case .finalMessage: return nil
+            case .finalMessage, .commentary: return nil
             case .reasoningSummary, .reasoningText: return .reasoning
-            case .commentary: return .commentary
             case .plan: return .plan
             case .commandOutput: return .commandExecution
             case .filePatch: return .fileChange
@@ -315,6 +500,8 @@ struct ChatStreamDeltaPayload: Codable, Equatable, Sendable {
     var title: String?
     var cwd: String?
     var startedAtMs: Int64?
+    var segmentIndex: Int? = nil
+    var turnSequence: Int? = nil
 }
 
 struct ChatQueuedSubmissionItem: Codable, Identifiable, Equatable, Sendable {
@@ -416,6 +603,7 @@ enum CodexItemNormalizer {
     struct NormalizedItem: Equatable, Sendable {
         enum Kind: Equatable, Sendable {
             case userMessage(text: String, clientID: UUID?, imageNames: [String])
+            case commentaryMessage(id: String, text: String)
             case finalAssistantMessage(id: String, text: String)
             case traceStep(ChatTraceStep)
             case ignored
@@ -464,16 +652,7 @@ enum CodexItemNormalizer {
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     return NormalizedItem(kind: .ignored, startedAtMs: startedMs, completedAtMs: completedMs)
                 }
-                let step = ChatTraceStep(
-                    id: itemID,
-                    kind: .commentary,
-                    status: defaultStatus,
-                    title: "阶段播报",
-                    detail: text,
-                    startedAtMs: startedMs,
-                    completedAtMs: completedMs
-                )
-                return NormalizedItem(kind: .traceStep(step), startedAtMs: startedMs, completedAtMs: completedMs)
+                return NormalizedItem(kind: .commentaryMessage(id: itemID, text: text), startedAtMs: startedMs, completedAtMs: completedMs)
             }
             return NormalizedItem(kind: .finalAssistantMessage(id: itemID, text: text), startedAtMs: startedMs, completedAtMs: completedMs)
 
@@ -512,19 +691,33 @@ enum CodexItemNormalizer {
             return NormalizedItem(kind: .traceStep(step), startedAtMs: startedMs, completedAtMs: completedMs)
 
         case "commandexecution", "command_execution":
-            let command = (raw["command"] as? String) ?? extractCommandString(raw["command"])
+            let rawCommand = (raw["command"] as? String) ?? extractCommandString(raw["command"])
+            let command = stripShellWrapper(rawCommand)
             let cwd = raw["cwd"] as? String
             let output = (raw["aggregatedOutput"] as? String) ?? (raw["aggregated_output"] as? String) ?? ""
             let exitCode = (raw["exitCode"] as? Int) ?? (raw["exit_code"] as? Int)
             let durationMs = parseMs(raw["durationMs"] ?? raw["duration_ms"])
             let status = parseStepStatus(raw["status"], exitCode: exitCode, fallback: defaultStatus)
-            let actionTitle = summarizeCommandActions(raw["commandActions"] ?? raw["command_actions"] ?? raw["parsed_cmd"]) ?? command
+            let singleLineCommand = command
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            let actionTitle = summarizeCommandActions(raw["commandActions"] ?? raw["command_actions"] ?? raw["parsed_cmd"])
+                ?? singleLineCommand
+            let formattedDetail: String = {
+                if command.isEmpty { return output }
+                if output.hasPrefix("$ ") { return output }
+                if output.isEmpty { return "$ \(command)" }
+                return "$ \(command)\n\(output)"
+            }()
             let step = ChatTraceStep(
                 id: itemID,
                 kind: .commandExecution,
                 status: status,
-                title: actionTitle.isEmpty ? "执行命令" : String(actionTitle.prefix(96)),
-                detail: command.isEmpty || output.hasPrefix("$ ") ? output : "$ \(command)\n\(output)".trimmingCharacters(in: .newlines),
+                title: actionTitle.isEmpty ? "执行命令" : String(actionTitle.prefix(240)),
+                detail: formattedDetail,
                 cwd: cwd,
                 exitCode: exitCode,
                 durationMs: durationMs,
@@ -729,6 +922,34 @@ enum CodexItemNormalizer {
         return ""
     }
 
+    static func stripShellWrapper(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = [
+            "/bin/zsh -lc ",
+            "/bin/bash -lc ",
+            "/bin/sh -lc ",
+            "/bin/zsh -c ",
+            "/bin/bash -c ",
+            "/bin/sh -c ",
+            "zsh -lc ",
+            "bash -lc ",
+            "sh -lc ",
+            "zsh -c ",
+            "bash -c ",
+            "sh -c "
+        ]
+        for prefix in prefixes {
+            if text.hasPrefix(prefix) {
+                text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if (text.hasPrefix("'") && text.hasSuffix("'")) || (text.hasPrefix("\"") && text.hasSuffix("\"")), text.count >= 2 {
+                    text = String(text.dropFirst().dropLast())
+                }
+                break
+            }
+        }
+        return text
+    }
+
     static func extractFileChanges(_ rawChanges: Any?) -> [(path: String, diff: String?)] {
         if let list = rawChanges as? [[String: Any]] {
             return list.compactMap { entry in
@@ -757,14 +978,33 @@ enum CodexItemNormalizer {
             let type = (act["type"] as? String)?.lowercased() ?? ""
             switch type {
             case "read":
-                if let path = act["path"] as? String { labels.append("读取 \((path as NSString).lastPathComponent)") }
+                if let path = act["path"] as? String, !path.isEmpty {
+                    labels.append("已读取 \((path as NSString).lastPathComponent)")
+                }
             case "search":
-                if let q = act["query"] as? String, !q.isEmpty { labels.append("搜索 \(q)") }
-                else { labels.append("搜索代码") }
+                let query = (act["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawPath = (act["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let scopeName = rawPath.isEmpty ? "" : (rawPath as NSString).lastPathComponent
+                if !scopeName.isEmpty && !query.isEmpty {
+                    labels.append("已在 \(scopeName) 中搜索“\(query)”")
+                } else if !query.isEmpty {
+                    labels.append("已搜索“\(query)”")
+                } else if !scopeName.isEmpty {
+                    labels.append("已在 \(scopeName) 中搜索")
+                } else {
+                    labels.append("已搜索代码")
+                }
             case "listfiles", "list_files":
-                labels.append("浏览目录")
+                if let path = act["path"] as? String, !path.isEmpty {
+                    labels.append("已浏览 \((path as NSString).lastPathComponent)")
+                } else {
+                    labels.append("已浏览目录")
+                }
             default:
-                if let cmd = (act["command"] as? String) ?? (act["cmd"] as? String), !cmd.isEmpty { labels.append(cmd) }
+                if let cmd = (act["command"] as? String) ?? (act["cmd"] as? String), !cmd.isEmpty {
+                    let cleaned = stripShellWrapper(cmd)
+                    if !cleaned.isEmpty { labels.append(cleaned) }
+                }
             }
         }
         return labels.isEmpty ? nil : labels.joined(separator: " → ")
@@ -782,6 +1022,79 @@ enum CodexItemNormalizer {
 
 // MARK: - Shared SwiftUI Views for Turn Trace, Queue & Goal
 
+struct CodexShimmerConfig: Equatable {
+    var tint: Color
+    var highlight: Color
+    var blur: CGFloat = 4.5
+    var highlightOpacity: CGFloat = 0.95
+    var speed: CGFloat = 1.65
+    var blendMode: BlendMode = .normal
+}
+
+extension View {
+    @ViewBuilder
+    func codexShimmer(isActive: Bool, config: CodexShimmerConfig) -> some View {
+        if isActive {
+            self.modifier(CodexShimmerEffectModifier(config: config))
+        } else {
+            self
+        }
+    }
+}
+
+private struct CodexShimmerEffectModifier: ViewModifier {
+    let config: CodexShimmerConfig
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+        } else {
+            content
+                .hidden()
+                .overlay {
+                    Rectangle()
+                        .fill(config.tint)
+                        .mask { content }
+                        .overlay {
+                            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                                let duration = max(0.3, Double(config.speed))
+                                let progress = timeline.date.timeIntervalSinceReferenceDate
+                                    .truncatingRemainder(dividingBy: duration) / duration
+                                let moveTo: CGFloat = -0.7 + CGFloat(progress) * 1.4
+                                GeometryReader { proxy in
+                                    let size = proxy.size
+                                    let extraOffset = (size.height / 2.5) + config.blur
+                                    Rectangle()
+                                        .fill(config.highlight)
+                                        .mask {
+                                            Rectangle()
+                                                .fill(
+                                                    .linearGradient(
+                                                        colors: [
+                                                            .white.opacity(0),
+                                                            config.highlight.opacity(config.highlightOpacity),
+                                                            .white.opacity(0)
+                                                        ],
+                                                        startPoint: .top,
+                                                        endPoint: .bottom
+                                                    )
+                                                )
+                                                .blur(radius: config.blur)
+                                                .rotationEffect(.degrees(-70))
+                                                .offset(x: moveTo > 0 ? extraOffset : -extraOffset)
+                                                .offset(x: size.width * moveTo)
+                                        }
+                                        .blendMode(config.blendMode)
+                                }
+                            }
+                            .mask { content }
+                        }
+                }
+        }
+    }
+}
+
 struct ChatTurnTraceView: View {
     let trace: ChatTurnTrace
     let manualExpanded: Bool?
@@ -793,110 +1106,112 @@ struct ChatTurnTraceView: View {
         manualExpanded ?? !trace.collapsedByDefault
     }
 
+    private var shimmerConfig: CodexShimmerConfig {
+        CodexShimmerConfig(
+            tint: scheme == .dark ? Color.white.opacity(0.48) : Color.primary.opacity(0.48),
+            highlight: .white,
+            blur: 4.5,
+            highlightOpacity: scheme == .dark ? 1.0 : 0.95,
+            speed: 1.65
+        )
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
             Button(action: onToggle) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     statusIcon
                     Text(trace.summaryTitle)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(headerTextColor)
                         .lineLimit(1)
-                    if !isExpanded, !trace.collapsedByDefault, let active = trace.steps.last {
-                        Text("· \(active.displayTitle)")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        .codexShimmer(isActive: trace.isActivelyRunning, config: shimmerConfig)
+                    if !trace.steps.isEmpty {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary.opacity(0.85))
                     }
-                    Spacer(minLength: 6)
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.vertical, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(trace.summaryTitle)
 
             if isExpanded && !trace.steps.isEmpty {
-                Divider().opacity(0.5)
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(trace.steps) { step in
-                        stepRow(step)
+                HStack(alignment: .top, spacing: 11) {
+                    Rectangle()
+                        .fill(railColor)
+                        .frame(width: 1)
+                        .padding(.leading, 6)
+                        .padding(.vertical, 2)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(trace.steps) { step in
+                            stepRow(step)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
             }
         }
         .frame(maxWidth: 520, alignment: .leading)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 0.8)
-        )
+        .padding(.vertical, 2)
         .animation(.snappy(duration: 0.2), value: isExpanded)
     }
 
     @ViewBuilder private var statusIcon: some View {
-        if !trace.collapsedByDefault && trace.turnStatus == .running {
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: 15, height: 15)
-        } else {
-            switch trace.turnStatus {
-            case .failed:
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.orange)
-            case .interrupted:
-                Image(systemName: "stop.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            case .running, .completed:
-                Image(systemName: trace.toolStepCount > 0 ? "bolt.horizontal.circle.fill" : "sparkles")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor.opacity(0.85))
-            }
+        switch trace.turnStatus {
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+                .frame(width: 14)
+        case .interrupted:
+            Image(systemName: "stop.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 14)
+        case .running, .completed:
+            Image(systemName: trace.headerSymbolName)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 14)
+                .codexShimmer(isActive: trace.isActivelyRunning, config: shimmerConfig)
         }
     }
 
     @ViewBuilder private func stepRow(_ step: ChatTraceStep) -> some View {
         let hasDetail = !step.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let open = stepExpansionOverrides[step.id] ?? defaultStepExpanded(step)
+        let isRunningStep = trace.isActivelyRunning && step.status == .running
 
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 guard hasDetail else { return }
                 stepExpansionOverrides[step.id] = !open
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Image(systemName: step.kind.symbolName)
-                        .font(.system(size: 11.5, weight: .medium))
+                HStack(alignment: .center, spacing: 7) {
+                    Image(systemName: step.displaySymbolName)
+                        .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(stepTint(step))
-                        .frame(width: 15)
+                        .frame(width: 16)
+                        .codexShimmer(isActive: isRunningStep, config: shimmerConfig)
                     Text(step.displayTitle)
-                        .font(.system(size: 12.5, weight: step.kind == .commentary ? .regular : .medium, design: step.kind == .commandExecution ? .monospaced : .default))
-                        .foregroundStyle(.primary)
-                        .lineLimit(step.kind == .commentary ? 3 : 1)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 4)
-                    if step.status == .running {
-                        ProgressView().controlSize(.mini)
-                    } else if let exit = step.exitCode, exit != 0 {
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(step.status == .failed ? Color.red : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .codexShimmer(isActive: isRunningStep, config: shimmerConfig)
+                    Spacer(minLength: 0)
+                    if let exit = step.exitCode, exit != 0 {
                         Text("退出 \(exit)")
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.red)
                     }
-                    if let dur = step.durationText {
-                        Text(dur)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                    if hasDetail {
-                        Image(systemName: open ? "chevron.up" : "chevron.down")
+                    if hasDetail && open {
+                        Image(systemName: "chevron.up")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.tertiary)
                     }
@@ -904,6 +1219,7 @@ struct ChatTurnTraceView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("trace-step-\(step.id)")
 
             if open && hasDetail {
                 if step.kind == .commandExecution || (step.kind == .fileChange && step.detail.contains("@@")) {
@@ -915,54 +1231,39 @@ struct ChatTurnTraceView: View {
                             .textSelection(.enabled)
                             .padding(8)
                     }
-                    .frame(maxHeight: 168)
+                    .frame(maxHeight: 180)
                     .background(Color.black.opacity(scheme == .dark ? 0.35 : 0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .padding(.leading, 22)
+                    .padding(.leading, 23)
                 } else {
                     Text(step.detail)
-                        .font(.system(size: step.kind == .commentary ? 12.5 : 12))
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
-                        .padding(.leading, 22)
+                        .padding(.leading, 23)
                 }
             }
         }
     }
 
     private func defaultStepExpanded(_ step: ChatTraceStep) -> Bool {
-        switch step.kind {
-        case .reasoning, .commentary, .plan:
-            return true
-        default:
-            if step.status == .failed {
-                return true
-            }
-            if !trace.collapsedByDefault && (step.status == .running || step.id == trace.steps.last?.id) {
-                return true
-            }
-            return false
-        }
+        false
     }
 
     private func stepTint(_ step: ChatTraceStep) -> Color {
         switch step.status {
         case .failed: return .red
         case .interrupted: return .secondary
-        case .running: return .accentColor
+        case .running: return .secondary
         case .completed: return .secondary
         }
     }
 
     private var headerTextColor: Color {
-        trace.collapsedByDefault ? .secondary : .primary
+        .secondary
     }
 
-    private var cardBackground: Color {
-        scheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.035)
-    }
-
-    private var borderColor: Color {
-        scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+    private var railColor: Color {
+        Color.primary.opacity(scheme == .dark ? 0.16 : 0.11)
     }
 }
 

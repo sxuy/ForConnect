@@ -139,7 +139,53 @@ struct StudioCodexCatalog {
         }
     }
 
-    func sessionSummaries(_ project: StudioCatalogProject, limit: Int = 50) throws -> [CatalogSessionSummary] {
+    private func rows(in databasePrefix: String, sql: String, args: [String] = []) throws -> [[String]] {
+        let files = try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
+        guard let file = files.compactMap({ url -> (Int, URL)? in
+            let name = url.deletingPathExtension().lastPathComponent
+            guard url.pathExtension == "sqlite", name.hasPrefix(databasePrefix),
+                  let n = Int(name.dropFirst(databasePrefix.count)) else { return nil }
+            return (n, url)
+        }).max(by: { $0.0 < $1.0 })?.1 else { throw CocoaError(.fileNoSuchFile) }
+        var db: OpaquePointer?, stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt); sqlite3_close(db) }
+        guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
+        sqlite3_busy_timeout(db, 300)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw CocoaError(.fileReadCorruptFile) }
+        for (i, value) in args.enumerated() {
+            sqlite3_bind_text(stmt, Int32(i + 1), value, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
+        var result: [[String]] = []
+        var status = sqlite3_step(stmt)
+        while status == SQLITE_ROW {
+            result.append((0..<sqlite3_column_count(stmt)).map { sqlite3_column_text(stmt, $0).map { String(cString: $0) } ?? "" })
+            status = sqlite3_step(stmt)
+        }
+        guard status == SQLITE_DONE else { throw CocoaError(.fileReadUnknown) }
+        return result
+    }
+
+    func runningThreadIDs(inMemoryActive: Set<String> = []) -> Set<String> {
+        var active = inMemoryActive
+        if let dbRows = try? rows(
+            in: "thread_history_",
+            sql: "SELECT DISTINCT thread_id FROM thread_turns WHERE status = 'inProgress' AND completed_at IS NULL"
+        ) {
+            for row in dbRows {
+                guard let tid = row.first, UUID(uuidString: tid) != nil else { continue }
+                if inMemoryActive.contains(tid) || isThreadWriterFileLocked(tid) {
+                    active.insert(tid)
+                }
+            }
+        }
+        return active
+    }
+
+    func sessionSummaries(
+        _ project: StudioCatalogProject,
+        limit: Int = 50,
+        runningThreadIDs: Set<String>? = nil
+    ) throws -> [CatalogSessionSummary] {
         let columns = Set(try rows("PRAGMA table_info(threads)").map { $0[1] })
         let field = titleExpression(for: columns)
         let query = try threadQueryClause(for: project, columns: columns, field: field)
@@ -149,6 +195,7 @@ struct StudioCodexCatalog {
         let previewExpr = columns.contains("preview")
             ? "coalesce(nullif(preview,''), \(field), '')"
             : "coalesce(\(field), '')"
+        let runningSet = runningThreadIDs ?? self.runningThreadIDs()
         let sql = "SELECT id, \(field), \(updatedExpr), \(previewExpr) FROM threads WHERE \(query.whereSQL) ORDER BY \(query.orderSQL) DESC, id DESC LIMIT \(max(1, limit))"
         let result = try rows(sql, query.args)
         return result.compactMap { row in
@@ -163,7 +210,8 @@ struct StudioCodexCatalog {
                 threadID: id,
                 title: title,
                 updatedAtMs: updatedAtMs,
-                preview: String(cleanPreview.prefix(120))
+                preview: String(cleanPreview.prefix(120)),
+                isRunning: runningSet.contains(id)
             )
         }
     }
@@ -472,10 +520,13 @@ struct StudioCLIError: Error {
         let lowered = message.lowercased()
         return lowered.contains("no active turn")
             || lowered.contains("noactive")
-            || lowered.contains("expectedturnmismatch")
+            || lowered.contains("turn is not active")
+    }
+    var isExpectedTurnMismatch: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("expectedturnmismatch")
             || lowered.contains("expected turn")
             || lowered.contains("turn mismatch")
-            || lowered.contains("turn is not active")
     }
     var isActiveTurnNotSteerable: Bool {
         let lowered = message.lowercased()
@@ -503,7 +554,11 @@ struct StudioCLIThreadSnapshot: Sendable {
         var turnTrace: ChatTurnTrace? = nil
 
         func messageID(thread: String, turn: String) -> UUID {
-            clientID ?? ChatLine.deterministicID(threadID: thread, turnID: turn, sequence: sequence, role: role)
+            if let clientID { return clientID }
+            if role == "trace", let trace = turnTrace {
+                return ChatLine.deterministicID(threadID: thread, turnID: turn, sequence: trace.segmentIndex, role: "trace")
+            }
+            return ChatLine.deterministicID(threadID: thread, turnID: turn, sequence: sequence, role: role)
         }
     }
     struct Turn: Sendable {
@@ -1842,7 +1897,60 @@ final class StudioCLI: @unchecked Sendable {
                 }
             }()
             var parsedEntries: [(role: String, text: String, itemTs: Int64?, clientID: UUID?, imageNames: [String], itemID: String?)] = []
-            var traceSteps: [ChatTraceStep] = []
+            var timelineItems: [StudioCLIThreadSnapshot.LineItem] = []
+            var pendingTraceSteps: [ChatTraceStep] = []
+            var pendingTraceStartTs: Int64? = nil
+            var pendingTraceSeq: Int? = nil
+            var nextSegmentIndex = 0
+            var nextTimelineSeq = 1
+            var imageOnlyCount = 0
+            var lastBuiltTrace: ChatTurnTrace? = nil
+
+            func flushPendingTrace(followedByAssistant: Bool, anchorTs: Int64) {
+                guard chatSync, !pendingTraceSteps.isEmpty else { return }
+                let clippedSteps = Self.compactSnapshotTraceSteps(pendingTraceSteps)
+                let segSeq = pendingTraceSeq ?? nextTimelineSeq
+                if pendingTraceSeq == nil { nextTimelineSeq += 1 }
+                let segStatus: ChatTraceStepStatus = followedByAssistant ? .completed : defaultStepStatus
+                let normalizedSteps: [ChatTraceStep] = followedByAssistant
+                    ? clippedSteps.map { step in
+                        var copy = step
+                        if copy.status == .running { copy.status = .completed }
+                        return copy
+                    }
+                    : clippedSteps
+                let segCompletedAt: Int64? = {
+                    if followedByAssistant {
+                        return normalizedSteps.last?.completedAtMs ?? anchorTs
+                    }
+                    return finished != nil ? (explicitEnd ?? anchorTs) : nil
+                }()
+                let trace = ChatTurnTrace(
+                    turnID: turnID,
+                    segmentIndex: nextSegmentIndex,
+                    turnSequence: segSeq,
+                    steps: normalizedSteps,
+                    startedAtMs: pendingTraceStartTs ?? startedAtMs,
+                    completedAtMs: segCompletedAt,
+                    turnStatus: segStatus,
+                    hasFinalAnswer: followedByAssistant,
+                    revision: normalizedSteps.count
+                )
+                lastBuiltTrace = trace
+                timelineItems.append(.init(
+                    role: "trace",
+                    text: trace.summaryTitle,
+                    timestampMs: max(startedAtMs, pendingTraceStartTs ?? anchorTs),
+                    sequence: segSeq,
+                    clientID: nil,
+                    turnTrace: trace
+                ))
+                nextSegmentIndex += 1
+                pendingTraceSteps.removeAll()
+                pendingTraceStartTs = nil
+                pendingTraceSeq = nil
+            }
+
             for item in rawTurn["items"] as? [Object] ?? [] {
                 let itemType = item["type"] as? String
                 let rawItemID = item["id"] as? String
@@ -1862,28 +1970,46 @@ final class StudioCLI: @unchecked Sendable {
                     let cleaned = Self.cleanUserMessage(rawText)
                     if cleaned != nil || (!images.isEmpty && rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                         let text = cleaned ?? ""
-                        parsedEntries.append(("user", chatSync ? text : String(text.prefix(12000)), itemTs,
-                                              (item["clientId"] as? String).flatMap(UUID.init(uuidString:)), images, rawItemID))
+                        let resolvedText = chatSync ? text : String(text.prefix(12000))
+                        let clientID = (item["clientId"] as? String).flatMap(UUID.init(uuidString:))
+                        parsedEntries.append(("user", resolvedText, itemTs, clientID, images, rawItemID))
+                        let imageOnly = resolvedText.isEmpty && !images.isEmpty
+                        if imageOnly { imageOnlyCount += 1 }
+                        let slot = imageOnly ? -imageOnlyCount : 0
+                        let ts = max(startedAtMs, itemTs ?? startedAtMs)
+                        timelineItems.append(.init(
+                            role: "user",
+                            text: resolvedText,
+                            timestampMs: ts,
+                            sequence: slot,
+                            clientID: clientID,
+                            imageNames: images,
+                            codexItemID: rawItemID
+                        ))
                     }
                 } else if itemType == "agentMessage", let rawText = item["text"] as? String {
                     let text = chatSync ? rawText : Self.stripRealtimeChannelPrefix(rawText)
                     let isCommentary = item["phase"] as? String == "commentary"
-                    if isCommentary {
-                        if chatSync, !text.isEmpty {
-                            let normalized = CodexItemNormalizer.normalize(
-                                item,
-                                defaultStatus: defaultStepStatus,
-                                fallbackStartedAtMs: itemTs ?? startedAtMs,
-                                fallbackCompletedAtMs: explicitEnd
-                            )
-                            if case .traceStep(var step) = normalized.kind {
-                                step.detail = String(step.detail.prefix(2400))
-                                traceSteps.append(step)
-                            }
-                        }
-                    } else if !text.isEmpty {
-                        parsedEntries.append(("assistant", chatSync ? text : String(text.prefix(12000)), itemTs, nil, [], rawItemID))
+                    if isCommentary && !chatSync {
+                        continue
                     }
+                    let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedText.isEmpty else { continue }
+                    let anchorTs = max(startedAtMs, itemTs ?? (startedAtMs + Int64(nextTimelineSeq)))
+                    flushPendingTrace(followedByAssistant: true, anchorTs: anchorTs)
+                    let seq = nextTimelineSeq
+                    nextTimelineSeq += 1
+                    let finalText = chatSync ? text : String(text.prefix(12000))
+                    parsedEntries.append(("assistant", finalText, itemTs, nil, [], rawItemID))
+                    timelineItems.append(.init(
+                        role: "assistant",
+                        text: finalText,
+                        timestampMs: anchorTs,
+                        sequence: seq,
+                        clientID: nil,
+                        imageNames: [],
+                        codexItemID: rawItemID
+                    ))
                 } else if chatSync {
                     let normalized = CodexItemNormalizer.normalize(
                         item,
@@ -1892,72 +2018,28 @@ final class StudioCLI: @unchecked Sendable {
                         fallbackCompletedAtMs: explicitEnd
                     )
                     if case .traceStep(var step) = normalized.kind {
-                        if step.detail.utf8.count > 3_072 {
-                            let tail = String(decoding: step.detail.utf8.suffix(3_072), as: UTF8.self)
-                            step.detail = "…\n" + tail
+                        step.detail = ChatTraceStep.trimOutput(step.detail, maxUTF8Bytes: 3_072)
+                        if pendingTraceSteps.isEmpty {
+                            pendingTraceStartTs = itemTs ?? step.startedAtMs ?? (startedAtMs + Int64(nextTimelineSeq))
+                            pendingTraceSeq = nextTimelineSeq
+                            nextTimelineSeq += 1
                         }
-                        traceSteps.append(step)
+                        pendingTraceSteps.append(step)
                     }
                 }
             }
             let captured = includeChanges ? StudioTurnPatch.load(thread: threadID, turn: turnID) : nil
             let patch = captured?.text ?? (includeChanges ? Self.savedPatch(rawTurn["items"] as? [Object] ?? []) : "")
-            if !parsedEntries.isEmpty || !traceSteps.isEmpty || !patch.isEmpty || captured != nil {
-                let completedAtMs = max(startedAtMs + Int64(parsedEntries.count), explicitEnd ?? (startedAtMs + 500))
-                var lineItems: [StudioCLIThreadSnapshot.LineItem] = []
-                var progressCount = 0
-                var imageOnlyCount = 0
-                for (seq, entry) in parsedEntries.enumerated() {
-                    // Preserve identifiers already cached by clients that only imported user and final messages.
-                    let isProgress = entry.role == "progress"
-                    let imageOnly = entry.text.isEmpty && !entry.imageNames.isEmpty
-                    if imageOnly { imageOnlyCount += 1 }
-                    let slot = imageOnly ? -imageOnlyCount : (isProgress ? progressCount : seq - progressCount - imageOnlyCount)
-                    if isProgress { progressCount += 1 }
-                    let defaultTs = entry.role == "user" || isProgress
-                        ? (startedAtMs + Int64(seq))
-                        : max(startedAtMs + Int64(seq) + 1, completedAtMs + Int64(seq))
-                    let ts = max(startedAtMs, entry.itemTs ?? defaultTs)
-                    lineItems.append(.init(
-                        role: entry.role,
-                        text: entry.text,
-                        timestampMs: ts,
-                        sequence: slot,
-                        clientID: entry.clientID,
-                        imageNames: entry.imageNames,
-                        codexItemID: entry.itemID
-                    ))
-                }
-                var builtTrace: ChatTurnTrace? = nil
-                if chatSync && !traceSteps.isEmpty {
-                    let hasAssistant = parsedEntries.contains { $0.role == "assistant" && !$0.text.isEmpty }
-                    let clippedSteps = Self.compactSnapshotTraceSteps(traceSteps)
-                    let trace = ChatTurnTrace(
-                        turnID: turnID,
-                        steps: clippedSteps,
-                        startedAtMs: startedAtMs,
-                        completedAtMs: finished != nil ? completedAtMs : nil,
-                        turnStatus: defaultStepStatus,
-                        hasFinalAnswer: hasAssistant,
-                        revision: clippedSteps.count
-                    )
-                    builtTrace = trace
-                    let userEndTs = lineItems.first(where: { $0.role == "user" })?.timestampMs ?? startedAtMs
-                    lineItems.append(.init(
-                        role: "trace",
-                        text: trace.summaryTitle,
-                        timestampMs: userEndTs + 1,
-                        sequence: 0,
-                        clientID: nil,
-                        turnTrace: trace
-                    ))
-                }
+            if !parsedEntries.isEmpty || !pendingTraceSteps.isEmpty || !timelineItems.isEmpty || !patch.isEmpty || captured != nil {
+                let completedAtMs = max(startedAtMs + Int64(timelineItems.count + 1), explicitEnd ?? (startedAtMs + 500))
+                flushPendingTrace(followedByAssistant: false, anchorTs: completedAtMs)
+                var lineItems = timelineItems
                 if !patch.isEmpty || captured != nil {
                     lineItems.append(.init(role: "changes", text: patch, timestampMs: completedAtMs, sequence: 0, clientID: nil, changeRevision: captured?.revision))
                 }
                 rollingClockMs = max(completedAtMs, lineItems.last?.timestampMs ?? completedAtMs) + 1
                 turns.append(.init(id: turnID, startedAtMs: startedAtMs, completedAtMs: completedAtMs,
-                                   finishedStatus: finished, items: lineItems, trace: builtTrace))
+                                   finishedStatus: finished, items: lineItems, trace: lastBuiltTrace))
             }
         }
         let resolvedUpdatedMs = max(threadUpdatedMs ?? 0, turns.last?.completedAtMs ?? 0)

@@ -275,6 +275,34 @@ struct CatalogSessionSummary: Codable, Identifiable, Hashable, Sendable {
     var title: String
     var updatedAtMs: Int64
     var preview: String = ""
+    var isRunning: Bool = false
+
+    init(
+        threadID: String,
+        title: String,
+        updatedAtMs: Int64,
+        preview: String = "",
+        isRunning: Bool = false
+    ) {
+        self.threadID = threadID
+        self.title = title
+        self.updatedAtMs = updatedAtMs
+        self.preview = preview
+        self.isRunning = isRunning
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case threadID, title, updatedAtMs, preview, isRunning
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        threadID = try c.decode(String.self, forKey: .threadID)
+        title = try c.decode(String.self, forKey: .title)
+        updatedAtMs = try c.decode(Int64.self, forKey: .updatedAtMs)
+        preview = try c.decodeIfPresent(String.self, forKey: .preview) ?? ""
+        isRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning) ?? false
+    }
 
     var activityDate: Date {
         updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(updatedAtMs) / 1000) : .distantPast
