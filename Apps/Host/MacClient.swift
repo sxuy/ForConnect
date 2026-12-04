@@ -185,6 +185,21 @@ struct MacFileTransfer: Identifiable, Equatable {
 
     init(loadSavedHosts: Bool = true) {
         network.onEnvironmentChange = { [weak self] in self?.applyExperience() }
+        chat.onFileSignal = { [weak self] raw in self?.chatFiles.receiveChatSignal(raw) }
+        chatFiles.fallbackSendSignal = { [weak self] raw in self?.chat.sendFileSignal(raw) ?? false }
+        chatFiles.fallbackICEProvider = { [weak self] in self?.chat.link?.transport.ice ?? [] }
+        chat.sendChatFiles = { [weak self] urls, caption, scope in
+            guard let self, chat.ready, chat.workspaceScope == scope, let config = try credentials(for: scope.host)
+            else { throw ConnectionFault.untrustedDevice }
+            _ = try await chatFiles.sendFiles(urls, credentials: config, purpose: .chat(requestID: UUID(), roomID: scope.room,
+                                                                                      project: scope.project, thread: chat.thread, caption: caption))
+        }
+        chat.openChatAttachment = { [weak self] id, scope in
+            guard let self, chat.ready, chat.workspaceScope == scope, let config = try credentials(for: scope.host)
+            else { throw ConnectionFault.untrustedDevice }
+            let urls = try await chatFiles.pullRemoteSelection(credentials: config, attachment: .init(room: scope.room, message: id))
+            NSWorkspace.shared.activateFileViewerSelecting(urls)
+        }
         guard loadSavedHosts else { return }
         do {
             if let data = try PairingStore.readData("mac-client-hosts") { hosts = try JSONDecoder().decode([MacSavedHost].self, from: data) }
@@ -193,7 +208,10 @@ struct MacFileTransfer: Identifiable, Equatable {
     }
 
     let chat = ProjectChatClient()
+    private let chatFiles = FileTransferClient(receivedRoot: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("ForConnect", isDirectory: true))
     func openChat(_ host: MacSavedHost?) {
+        if chat.hostID != host?.id { chatFiles.disconnect() }
         chat.connect(host.flatMap { try? credentials(for: $0.hostID) })
         if let host { UserDefaults.standard.set(host.id, forKey: "chat.macHost") }
     }
@@ -1033,7 +1051,7 @@ struct MacClientScreen: View {
                     Image(systemName: DeviceIcon.symbol(for: DeviceIcon.localModel))
                 }
                 .tag(MacSidebarPick.local)
-                Label("消息调度", systemImage: "bubble.left.and.bubble.right").tag(MacSidebarPick.messages)
+                Label("项目与语音", systemImage: "folder.badge.gearshape").tag(MacSidebarPick.messages)
             }
             Section("主机") {
                 if model.hosts.isEmpty {

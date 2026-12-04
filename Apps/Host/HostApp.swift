@@ -81,6 +81,7 @@ enum HostPane: Hashable {
     case pairing
     case devices
     case messages
+    case projectChat
 }
 
 @MainActor final class HostNavigation: ObservableObject {
@@ -242,7 +243,8 @@ private struct HostMainWindow: View {
                         .tag(HostPane.devices)
                 }
                 Section("服务") {
-                    Label("消息调度", systemImage: "bubble.left.and.bubble.right").tag(HostPane.messages)
+                    Label("项目聊天", systemImage: "text.bubble").tag(HostPane.projectChat)
+                    Label("项目与语音", systemImage: "folder.badge.gearshape").tag(HostPane.messages)
                 }
             }
             .listStyle(.sidebar)
@@ -264,9 +266,11 @@ private struct HostMainWindow: View {
             case .overview: HostOverviewView(model: model, navigation: navigation)
             case .pairing: HostPairingPane(model: model)
             case .devices: HostDevicesView(model: model, navigation: navigation)
+            case .projectChat:
+                ProjectChatView(chat: model.localChat, hostName: "这台 Mac") { navigation.pane = .devices }
             case .messages:
                 StudioMessagesView(model: model.messages, phones: model.pairedDevices.filter { $0.hardwareModel?.hasPrefix("iPhone") == true })
-                    .navigationTitle("消息调度")
+                    .navigationTitle("项目与语音")
             }
         }
         .frame(minWidth: 720, minHeight: 480)

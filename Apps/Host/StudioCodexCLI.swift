@@ -28,7 +28,11 @@ enum CodexUUIDTimestamp {
 /// prevents an absent database from being silently created during discovery.
 struct StudioCodexCatalog {
     let home: URL
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")) { self.home = home }
+    static var defaultHome: URL {
+        if let path = ProcessInfo.processInfo.environment["CODEX_HOME"], !path.isEmpty { return URL(fileURLWithPath: path, isDirectory: true) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+    }
+    init(home: URL = StudioCodexCatalog.defaultHome) { self.home = home }
 
     private func rows(_ sql: String, _ args: [String] = []) throws -> [[String]] {
         let files = try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
@@ -135,7 +139,53 @@ struct StudioCodexCatalog {
         }
     }
 
-    func sessionSummaries(_ project: StudioCatalogProject, limit: Int = 50) throws -> [CatalogSessionSummary] {
+    private func rows(in databasePrefix: String, sql: String, args: [String] = []) throws -> [[String]] {
+        let files = try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
+        guard let file = files.compactMap({ url -> (Int, URL)? in
+            let name = url.deletingPathExtension().lastPathComponent
+            guard url.pathExtension == "sqlite", name.hasPrefix(databasePrefix),
+                  let n = Int(name.dropFirst(databasePrefix.count)) else { return nil }
+            return (n, url)
+        }).max(by: { $0.0 < $1.0 })?.1 else { throw CocoaError(.fileNoSuchFile) }
+        var db: OpaquePointer?, stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt); sqlite3_close(db) }
+        guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
+        sqlite3_busy_timeout(db, 300)
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw CocoaError(.fileReadCorruptFile) }
+        for (i, value) in args.enumerated() {
+            sqlite3_bind_text(stmt, Int32(i + 1), value, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
+        var result: [[String]] = []
+        var status = sqlite3_step(stmt)
+        while status == SQLITE_ROW {
+            result.append((0..<sqlite3_column_count(stmt)).map { sqlite3_column_text(stmt, $0).map { String(cString: $0) } ?? "" })
+            status = sqlite3_step(stmt)
+        }
+        guard status == SQLITE_DONE else { throw CocoaError(.fileReadUnknown) }
+        return result
+    }
+
+    func runningThreadIDs(inMemoryActive: Set<String> = []) -> Set<String> {
+        var active = inMemoryActive
+        if let dbRows = try? rows(
+            in: "thread_history_",
+            sql: "SELECT DISTINCT thread_id FROM thread_turns WHERE status = 'inProgress' AND completed_at IS NULL"
+        ) {
+            for row in dbRows {
+                guard let tid = row.first, UUID(uuidString: tid) != nil else { continue }
+                if inMemoryActive.contains(tid) || isThreadWriterFileLocked(tid) {
+                    active.insert(tid)
+                }
+            }
+        }
+        return active
+    }
+
+    func sessionSummaries(
+        _ project: StudioCatalogProject,
+        limit: Int = 50,
+        runningThreadIDs: Set<String>? = nil
+    ) throws -> [CatalogSessionSummary] {
         let columns = Set(try rows("PRAGMA table_info(threads)").map { $0[1] })
         let field = titleExpression(for: columns)
         let query = try threadQueryClause(for: project, columns: columns, field: field)
@@ -145,6 +195,7 @@ struct StudioCodexCatalog {
         let previewExpr = columns.contains("preview")
             ? "coalesce(nullif(preview,''), \(field), '')"
             : "coalesce(\(field), '')"
+        let runningSet = runningThreadIDs ?? self.runningThreadIDs()
         let sql = "SELECT id, \(field), \(updatedExpr), \(previewExpr) FROM threads WHERE \(query.whereSQL) ORDER BY \(query.orderSQL) DESC, id DESC LIMIT \(max(1, limit))"
         let result = try rows(sql, query.args)
         return result.compactMap { row in
@@ -159,7 +210,8 @@ struct StudioCodexCatalog {
                 threadID: id,
                 title: title,
                 updatedAtMs: updatedAtMs,
-                preview: String(cleanPreview.prefix(120))
+                preview: String(cleanPreview.prefix(120)),
+                isRunning: runningSet.contains(id)
             )
         }
     }
@@ -174,13 +226,48 @@ struct StudioCodexCatalog {
               let value = row.first.flatMap({ Int64($0) }), value > 0 else { return nil }
         return value
     }
+
+    func rolloutPath(for threadID: String) -> String? {
+        guard UUID(uuidString: threadID) != nil else { return nil }
+        if let row = (try? rows("SELECT rollout_path FROM threads WHERE id=? LIMIT 1", [threadID]))?.first,
+           let path = row.first, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+            return path
+        }
+        let sessionsRoot = home.appendingPathComponent("sessions", isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(
+            at: sessionsRoot,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        let suffix = "-\(threadID).jsonl"
+        for case let url as URL in enumerator where url.lastPathComponent.hasSuffix(suffix) {
+            return url.path
+        }
+        return nil
+    }
+
+    func isThreadWriterFileLocked(_ threadID: String) -> Bool {
+        guard UUID(uuidString: threadID) != nil else { return false }
+        let lockURL = home
+            .appendingPathComponent("thread-writer-locks", isDirectory: true)
+            .appendingPathComponent("\(threadID).lock")
+        guard FileManager.default.fileExists(atPath: lockURL.path) else { return false }
+        let fd = open(lockURL.path, O_RDONLY)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            _ = flock(fd, LOCK_UN)
+            return false
+        }
+        return errno == EWOULDBLOCK || errno == EAGAIN
+    }
 }
 
 /// A single bound chat owns a shell. Evaluating each message in the same zsh
 /// retains its directory, variables and functions. Child stdin is explicitly EOF.
 final class StudioChatShell: @unchecked Sendable {
     private let child = Process(), input = Pipe(), output = Pipe()
-    private let jobs = DispatchQueue(label: "org.forconnect.app.weixin-shell")
+    private let jobs = DispatchQueue(label: "org.forconnect.app.chat-shell")
     private let lock = NSLock()
     private var closed = false
     private var directory: URL
@@ -310,93 +397,13 @@ final class StudioChatShell: @unchecked Sendable {
     }
 }
 
-struct StudioDiff {
-    struct Entry {
-        let status: String
-        let path: String
-    }
-    let root: URL
-    let entries: [Entry]
-
-    private static func git(_ args: [String], in dir: URL, limit: Int) throws -> (Int32, Data, Bool) {
-        let child = Process(), pipe = Pipe()
-        child.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        child.arguments = ["--no-pager", "--literal-pathspecs"] + args
-        child.currentDirectoryURL = dir
-        child.standardInput = FileHandle.nullDevice
-        child.standardOutput = pipe; child.standardError = FileHandle.nullDevice
-        try child.run()
-        try pipe.fileHandleForWriting.close()
-        defer { try? pipe.fileHandleForReading.close() }
-        var data = Data(), clipped = false
-        while let part = try pipe.fileHandleForReading.read(upToCount: 16384), !part.isEmpty {
-            let room = limit - data.count
-            data.append(part.prefix(room)); clipped = clipped || part.count > room
-        }
-        child.waitUntilExit()
-        return (child.terminationStatus, data, clipped)
-    }
-    init(directory: URL) throws {
-        let (status, path, _) = try Self.git(["rev-parse", "--show-toplevel"], in: directory, limit: 16384)
-        guard status == 0, path.last == 10 else { throw CocoaError(.fileReadUnknown) }
-        root = URL(fileURLWithPath: String(decoding: path.dropLast(), as: UTF8.self), isDirectory: true)
-        let (code, raw, clipped) = try Self.git(["status","--porcelain=v1","-z","--no-renames","--untracked-files=all","--","."], in: directory, limit: 4_000_000)
-        guard code == 0, !clipped else { throw CocoaError(.fileReadTooLarge) }
-        entries = raw.split(separator: 0).compactMap { record in
-            guard record.count > 3, let path = String(bytes: record.dropFirst(3), encoding: .utf8) else { return nil }
-            return Entry(status: String(decoding: record.prefix(2), as: UTF8.self), path: path)
-        }
-    }
-    func detail(_ entry: Entry) throws -> String {
-        let common = ["diff","--no-ext-diff","--no-textconv","--no-color"]
-        let parts = entry.status == "??" ? [("新增",["--no-index","--","/dev/null",entry.path])] :
-            [("已暂存",["--cached","--",entry.path]),("未暂存",["--",entry.path])]
-        var result = [String]()
-        for (label, args) in parts {
-            let (status, raw, clipped) = try Self.git(common + args, in: root, limit: 16000)
-            guard status == 0 || (entry.status == "??" && status == 1) else { throw CocoaError(.fileReadUnknown) }
-            if !raw.isEmpty { result.append(label + "\n" + String(decoding: raw, as: UTF8.self) + (clipped ? "\n差异已截断。" : "")) }
-        }
-        return result.isEmpty ? "文件状态已变化，请重新发送 /diff。" : result.joined(separator: "\n")
-    }
-}
-
-struct StudioCLIModel: Equatable, Sendable {
-    let id: String
-    let displayName: String
-    let description: String
-    let efforts: [String]
-    let defaultEffort: String
-    let isDefault: Bool
-
-    init(
-        id: String,
-        displayName: String? = nil,
-        description: String = "",
-        efforts: [String],
-        defaultEffort: String,
-        isDefault: Bool
-    ) {
-        self.id = id
-        let trimmedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.displayName = trimmedName.isEmpty ? id : trimmedName
-        self.description = description
-        self.efforts = efforts
-        self.defaultEffort = defaultEffort
-        self.isDefault = isDefault
-    }
-}
-
-struct StudioCLIConfigState: Equatable, Sendable {
-    var selectedModel: String?
-    var selectedEffort: String?
-    var models: [StudioCLIModel]
-}
+typealias StudioCLIModel = CodexModelOption
 
 enum StudioModelConfigError: LocalizedError {
     case emptyModel
     case unknownModel(String)
     case unsupportedEffort(model: String, effort: String)
+    case invalidPermission, conflict
 
     var errorDescription: String? {
         switch self {
@@ -406,6 +413,10 @@ enum StudioModelConfigError: LocalizedError {
             return "Mac Codex 中未找到模型「\(name)」。"
         case .unsupportedEffort(let model, let effort):
             return "模型 \(model) 不支持推理档位「\(effort)」。"
+        case .invalidPermission:
+            return "Mac 当前不允许选择这个权限配置。"
+        case .conflict:
+            return "Mac 上的配置已更改，请重新读取后再保存。"
         }
     }
 }
@@ -505,6 +516,29 @@ struct StudioCLIError: Error {
             || lowered.contains("thread not found")
             || (code == -32600 && lowered.contains("not found"))
     }
+    var isNoActiveTurn: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("no active turn")
+            || lowered.contains("noactive")
+            || lowered.contains("turn is not active")
+    }
+    var isExpectedTurnMismatch: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("expectedturnmismatch")
+            || lowered.contains("expected turn")
+            || lowered.contains("turn mismatch")
+    }
+    var isActiveTurnNotSteerable: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("not steerable")
+            || lowered.contains("activeturnnotsteerable")
+            || lowered.contains("cannot steer")
+            || lowered.contains("steer is not supported")
+    }
+    var isAlreadyRunningTurn: Bool {
+        let lowered = message.lowercased()
+        return lowered.contains("active turn") && (lowered.contains("already") || lowered.contains("in progress"))
+    }
 }
 
 struct StudioCLIThreadSnapshot: Sendable {
@@ -515,9 +549,16 @@ struct StudioCLIThreadSnapshot: Sendable {
         let sequence: Int
         let clientID: UUID?
         var imageNames: [String] = []
+        var changeRevision: Int?
+        var codexItemID: String? = nil
+        var turnTrace: ChatTurnTrace? = nil
 
         func messageID(thread: String, turn: String) -> UUID {
-            clientID ?? ChatLine.deterministicID(threadID: thread, turnID: turn, sequence: sequence, role: role)
+            if let clientID { return clientID }
+            if role == "trace", let trace = turnTrace {
+                return ChatLine.deterministicID(threadID: thread, turnID: turn, sequence: trace.segmentIndex, role: "trace")
+            }
+            return ChatLine.deterministicID(threadID: thread, turnID: turn, sequence: sequence, role: role)
         }
     }
     struct Turn: Sendable {
@@ -526,6 +567,7 @@ struct StudioCLIThreadSnapshot: Sendable {
         let completedAtMs: Int64
         let finishedStatus: String?
         let items: [LineItem]
+        var trace: ChatTurnTrace? = nil
         var lines: [(role: String, text: String)] {
             items.map { ($0.role, $0.text) }
         }
@@ -1565,13 +1607,15 @@ final class StudioCLI: @unchecked Sendable {
                     if let dict = item as? Object { return dict["reasoningEffort"] as? String }
                     return item as? String
                 }
+                let name = (row["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 models.append(.init(
                     id: id,
-                    displayName: row["displayName"] as? String,
+                    displayName: name.isEmpty ? id : name,
                     description: row["description"] as? String ?? "",
                     efforts: efforts,
                     defaultEffort: row["defaultReasoningEffort"] as? String ?? "",
-                    isDefault: row["isDefault"] as? Bool == true
+                    isDefault: row["isDefault"] as? Bool == true,
+                    inputModalities: row["inputModalities"] as? [String]
                 ))
             }
             cursor = page["nextCursor"] as? String
@@ -1580,53 +1624,112 @@ final class StudioCLI: @unchecked Sendable {
         return models
     }
 
-    private func fetchUserConfig() throws -> Object {
-        let response = try call("config/read", ["cwd": FileManager.default.homeDirectoryForCurrentUser.path])
-        guard let config = response["config"] as? Object else { throw CocoaError(.fileReadCorruptFile) }
-        return config
+    private struct ConfigDocument {
+        let values: Object
+        let prefix: String
+        let version: String?
+        let file: String?
     }
 
-    private static func profile(_ config: Object) -> String? {
-        guard let name = config["profile"] as? String, !name.isEmpty else { return nil }
-        return name
+    private func configDocument(in directory: URL) throws -> ConfigDocument {
+        let response = try call("config/read", ["cwd": directory.path, "includeLayers": true])
+        guard var values = response["config"] as? Object else { throw CocoaError(.fileReadCorruptFile) }
+        let layer = (response["layers"] as? [Object])?.first {
+            ($0["name"] as? Object)?["type"] as? String == "user" && $0["disabledReason"] as? String == nil
+        }
+        let source = layer?["name"] as? Object
+        var prefix = ""
+        if source?["profile"] as? String == nil, let profile = values["profile"] as? String,
+           let overrides = (values["profiles"] as? [String: Object])?[profile] {
+            values.merge(overrides) { _, value in value }
+            prefix = "profiles.\(profile)."
+        }
+        return ConfigDocument(values: values, prefix: prefix, version: layer?["version"] as? String, file: source?["file"] as? String)
     }
 
-    private static func resolveConfigState(_ config: Object, models: [StudioCLIModel]) -> StudioCLIConfigState {
-        let overrides = profile(config).flatMap { (config["profiles"] as? [String: Object])?[$0] }
-        return StudioCLIConfigState(
-            selectedModel: overrides?["model"] as? String ?? config["model"] as? String,
-            selectedEffort: overrides?["model_reasoning_effort"] as? String ?? config["model_reasoning_effort"] as? String,
-            models: models
-        )
+    private func accessOptions(in directory: URL) throws -> CodexAccessConfig {
+        var requirements: Object = [:]
+        do { requirements = try call("configRequirements/read", [:])["requirements"] as? Object ?? [:] }
+        catch let error as StudioCLIError where error.code == -32601 {}
+        let approvals = (requirements["allowedApprovalPolicies"] as? [Any])?.compactMap { $0 as? String } ?? CodexAccessConfig.standardApprovals
+        var profiles: [CodexAccessConfig.Profile] = []
+        do {
+            var params: Object = ["cwd": directory.path]
+            var seen = Set<String>()
+            while true {
+                let page = try call("permissionProfile/list", params)
+                guard let rows = page["data"] as? [Object] else { throw CocoaError(.fileReadCorruptFile) }
+                for row in rows {
+                    guard let id = row["id"] as? String, let allowed = row["allowed"] as? Bool else { continue }
+                    profiles.append(.init(id: id, description: row["description"] as? String, allowed: allowed))
+                }
+                guard let cursor = page["nextCursor"] as? String else { break }
+                guard seen.insert(cursor).inserted else { throw CocoaError(.fileReadCorruptFile) }
+                params["cursor"] = cursor
+            }
+            return .init(profiles: profiles, approvals: approvals, namedProfiles: true)
+        } catch let error as StudioCLIError where error.code == -32601 {
+            let allowed = requirements["allowedSandboxModes"] as? [String] ?? CodexAccessConfig.legacyModes
+            profiles = CodexAccessConfig.legacyModes.map { .init(id: $0, description: nil, allowed: allowed.contains($0)) }
+            return .init(profiles: profiles, approvals: approvals, namedProfiles: false)
+        }
     }
 
-    func readModelConfig() throws -> StudioCLIConfigState {
+    func modelConfig(edit: CodexConfigEdit? = nil) throws -> (summary: CodexModelConfigSummary, file: String?) {
         try initialize()
-        return try Self.resolveConfigState(fetchUserConfig(), models: fetchModelsAfterInitialize())
-    }
-
-    func writeModelConfig(model: String, effort: String?) throws -> StudioCLIConfigState {
-        try initialize()
-        let config = try fetchUserConfig()
+        let directory = FileManager.default.homeDirectoryForCurrentUser
+        var document = try configDocument(in: directory)
         let models = try fetchModelsAfterInitialize()
-        guard let option = models.first(where: { $0.id == model }) else {
-            throw StudioModelConfigError.unknownModel(model)
+        var access = try accessOptions(in: directory)
+        if let edit {
+            if let expected = edit.expectedVersion, expected != document.version { throw StudioModelConfigError.conflict }
+            var edits: [Object] = []
+            func set(_ key: String, _ value: Any) {
+                edits.append(["keyPath": document.prefix + key, "value": value, "mergeStrategy": "upsert"])
+            }
+            if edit.model != nil || edit.effort != nil {
+                let id = edit.model ?? document.values["model"] as? String ?? models.first(where: \.isDefault)?.id ?? ""
+                guard let option = models.first(where: { $0.id == id }) else { throw StudioModelConfigError.unknownModel(id) }
+                if let model = edit.model { set("model", model) }
+                if let effort = edit.effort {
+                    guard option.efforts.contains(effort) else { throw StudioModelConfigError.unsupportedEffort(model: id, effort: effort) }
+                    set("model_reasoning_effort", effort)
+                } else if edit.model != nil, let previous = document.values["model_reasoning_effort"] as? String, !option.efforts.contains(previous) {
+                    set("model_reasoning_effort", NSNull())
+                }
+            }
+            if let selected = edit.access {
+                guard access.profiles.contains(where: { $0.id == selected && $0.allowed }) else { throw StudioModelConfigError.invalidPermission }
+                if access.namedProfiles {
+                    if document.values["sandbox_mode"] as? String != nil { set("sandbox_mode", NSNull()) }
+                    set("default_permissions", selected)
+                } else { set("sandbox_mode", selected) }
+            }
+            if let approval = edit.approval {
+                guard access.approvals.contains(approval) else { throw StudioModelConfigError.invalidPermission }
+                set("approval_policy", approval)
+            }
+            if !edits.isEmpty {
+                var params: Object = ["edits": edits, "reloadUserConfig": true]
+                params["expectedVersion"] = document.version
+                params["filePath"] = document.file
+                let receipt = try call("config/batchWrite", params)
+                guard receipt["status"] as? String == "ok" else { throw CocoaError(.fileWriteUnknown) }
+                document = try configDocument(in: directory)
+            }
         }
-        if let effort, !option.efforts.contains(effort) {
-            throw StudioModelConfigError.unsupportedEffort(model: option.displayName, effort: effort)
+        let values = document.values
+        let mode = values["sandbox_mode"] as? String
+        let builtin = ["read-only": ":read-only", "workspace-write": ":workspace", "danger-full-access": ":danger-full-access"]
+        access.selected = values["default_permissions"] as? String ?? (access.namedProfiles ? mode.flatMap { builtin[$0] } : mode)
+        access.approval = values["approval_policy"] is Object ? "granular" : values["approval_policy"] as? String
+        let summary = CodexModelConfigSummary(selectedModel: values["model"] as? String, selectedEffort: values["model_reasoning_effort"] as? String,
+                                              availableModels: models, access: access, version: document.version)
+        if let edit, (edit.model != nil && edit.model != summary.selectedModel) || (edit.effort != nil && edit.effort != summary.selectedEffort)
+            || (edit.access != nil && edit.access != access.selected) || (edit.approval != nil && edit.approval != access.approval) {
+            throw StudioModelConfigError.conflict
         }
-        let prefix = Self.profile(config).map { "profiles.\($0)." } ?? ""
-        var edits: [Object] = [["keyPath": prefix + "model", "value": model, "mergeStrategy": "upsert"]]
-        if let effort {
-            edits.append(["keyPath": prefix + "model_reasoning_effort", "value": effort, "mergeStrategy": "upsert"])
-        }
-        let receipt = try call("config/batchWrite", ["edits": edits, "reloadUserConfig": true])
-        guard receipt["status"] as? String == "ok" else { throw CocoaError(.fileWriteUnknown) }
-        let result = try Self.resolveConfigState(fetchUserConfig(), models: models)
-        guard result.selectedModel == model, effort == nil || result.selectedEffort == effort else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        return result
+        return (summary, document.file)
     }
 
     private static func parseTimestampMs(_ raw: Any?) -> Int64? {
@@ -1654,14 +1757,14 @@ final class StudioCLI: @unchecked Sendable {
         return nil
     }
 
-    func readThread(_ threadID: String) throws -> StudioCLIThreadSnapshot {
+    func readThread(_ threadID: String, chatSync: Bool = false) throws -> StudioCLIThreadSnapshot {
         try initialize()
-        return try readThreadOnOpenConnection(threadID)
+        return try readThreadOnOpenConnection(threadID, chatSync: chatSync)
     }
 
     /// The current turn can acquire more visible items without changing its ID.
     /// Ask for full items because a summary can omit commentary altogether.
-    func readChatThread(_ threadID: String, afterTurnID: String?, sinceMs: Int64?) throws -> StudioCLIThreadSnapshot {
+    func readChatThread(_ threadID: String, afterTurnID: String?, sinceMs: Int64?, includeChanges: Bool = false) throws -> StudioCLIThreadSnapshot {
         try initialize()
         do {
             let metadata = try call("thread/read", ["threadId": threadID, "includeTurns": false])
@@ -1684,15 +1787,15 @@ final class StudioCLI: @unchecked Sendable {
                 params["cursor"] = cursor
             }
             thread["turns"] = Array(turns.reversed())
-            return parseSnapshot(thread, threadID: threadID, chatSync: true)
+            return parseSnapshot(thread, threadID: threadID, chatSync: true, includeChanges: includeChanges)
         } catch let error as StudioCLIError where [-32601, -32602].contains(error.code) {
-            return try readThreadOnOpenConnection(threadID, chatSync: true)
+            return try readThreadOnOpenConnection(threadID, chatSync: true, includeChanges: includeChanges)
         }
     }
 
     /// Walk backwards only until the first unread visible item. The CLI cursor
     /// resumes a batch; the item anchor survives new turns arriving at the head.
-    func readChatPage(_ threadID: String, before cursor: ChatHistoryCursor?, knownHead: UUID?, afterTurnID: String?) throws -> StudioCLIThreadSnapshot {
+    func readChatPage(_ threadID: String, before cursor: ChatHistoryCursor?, knownHead: UUID?, afterTurnID: String?, includeChanges: Bool = false) throws -> StudioCLIThreadSnapshot {
         try initialize()
         let metadata = try call("thread/read", ["threadId": threadID, "includeTurns": false])
         guard var thread = metadata["thread"] as? Object, thread["id"] as? String == threadID else {
@@ -1719,7 +1822,7 @@ final class StudioCLI: @unchecked Sendable {
                 }
                 if !items.isEmpty {
                     result.turns.insert(.init(id: turn.id, startedAtMs: turn.startedAtMs, completedAtMs: turn.completedAtMs,
-                                              finishedStatus: turn.finishedStatus, items: items.reversed()), at: 0)
+                                              finishedStatus: turn.finishedStatus, items: items.reversed(), trace: turn.trace), at: 0)
                 }
                 if result.historyCursor != nil { return true }
                 if cursor == nil, let knownHead, turn.id == afterTurnID,
@@ -1737,13 +1840,13 @@ final class StudioCLI: @unchecked Sendable {
                 page = try call("thread/turns/list", params)
             } catch let error as StudioCLIError where [-32601, -32602].contains(error.code) && visited.isEmpty {
                 // Older CLIs expose only thread/read. Keep the same wire page size.
-                let snapshot = try readThreadOnOpenConnection(threadID, chatSync: true)
+                let snapshot = try readThreadOnOpenConnection(threadID, chatSync: true, includeChanges: includeChanges)
                 _ = consume(snapshot.turns, batch: nil)
                 break
             }
             guard let turns = page["data"] as? [Object] else { throw CocoaError(.fileReadCorruptFile) }
             thread["turns"] = Array(turns.reversed())
-            let snapshot = parseSnapshot(thread, threadID: threadID, chatSync: true)
+            let snapshot = parseSnapshot(thread, threadID: threadID, chatSync: true, includeChanges: includeChanges)
             if consume(snapshot.turns, batch: batch) { break }
             guard let next = page["nextCursor"] as? String else { break }
             guard !turns.isEmpty, visited.insert(next).inserted else { throw CocoaError(.fileReadCorruptFile) }
@@ -1753,13 +1856,13 @@ final class StudioCLI: @unchecked Sendable {
         return result
     }
 
-    private func readThreadOnOpenConnection(_ threadID: String, chatSync: Bool = false) throws -> StudioCLIThreadSnapshot {
+    private func readThreadOnOpenConnection(_ threadID: String, chatSync: Bool = false, includeChanges: Bool = false) throws -> StudioCLIThreadSnapshot {
         let response = try call("thread/read", ["threadId": threadID, "includeTurns": true])
         guard let thread = response["thread"] as? Object else { throw CocoaError(.fileReadCorruptFile) }
-        return parseSnapshot(thread, threadID: threadID, chatSync: chatSync)
+        return parseSnapshot(thread, threadID: threadID, chatSync: chatSync, includeChanges: includeChanges)
     }
 
-    private func parseSnapshot(_ thread: Object, threadID: String, chatSync: Bool = false) -> StudioCLIThreadSnapshot {
+    private func parseSnapshot(_ thread: Object, threadID: String, chatSync: Bool = false, includeChanges: Bool = false) -> StudioCLIThreadSnapshot {
         let rawName = (thread["name"] as? String)?.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") ?? ""
         let title = rawName.isEmpty ? nil : String(rawName.prefix(60))
         let threadUpdatedMs = Self.parseTimestampMs(thread["updatedAtMs"] ?? thread["updated_at_ms"] ?? thread["updatedAt"] ?? thread["updated_at"])
@@ -1784,9 +1887,73 @@ final class StudioCLI: @unchecked Sendable {
             let explicitEnd = Self.parseTimestampMs(
                 rawTurn["completedAtMs"] ?? rawTurn["completed_at_ms"] ?? rawTurn["completedAt"] ?? rawTurn["completed_at"] ?? rawTurn["updatedAt"] ?? rawTurn["updated_at"]
             )
-            var parsedEntries: [(role: String, text: String, itemTs: Int64?, clientID: UUID?, imageNames: [String])] = []
+            let finished = Self.finishedStatus(rawTurn)
+            let defaultStepStatus: ChatTraceStepStatus = {
+                switch finished {
+                case "completed": return .completed
+                case "failed": return .failed
+                case "interrupted": return .interrupted
+                default: return .running
+                }
+            }()
+            var parsedEntries: [(role: String, text: String, itemTs: Int64?, clientID: UUID?, imageNames: [String], itemID: String?)] = []
+            var timelineItems: [StudioCLIThreadSnapshot.LineItem] = []
+            var pendingTraceSteps: [ChatTraceStep] = []
+            var pendingTraceStartTs: Int64? = nil
+            var pendingTraceSeq: Int? = nil
+            var nextSegmentIndex = 0
+            var nextTimelineSeq = 1
+            var imageOnlyCount = 0
+            var lastBuiltTrace: ChatTurnTrace? = nil
+
+            func flushPendingTrace(followedByAssistant: Bool, anchorTs: Int64) {
+                guard chatSync, !pendingTraceSteps.isEmpty else { return }
+                let clippedSteps = Self.compactSnapshotTraceSteps(pendingTraceSteps)
+                let segSeq = pendingTraceSeq ?? nextTimelineSeq
+                if pendingTraceSeq == nil { nextTimelineSeq += 1 }
+                let segStatus: ChatTraceStepStatus = followedByAssistant ? .completed : defaultStepStatus
+                let normalizedSteps: [ChatTraceStep] = followedByAssistant
+                    ? clippedSteps.map { step in
+                        var copy = step
+                        if copy.status == .running { copy.status = .completed }
+                        return copy
+                    }
+                    : clippedSteps
+                let segCompletedAt: Int64? = {
+                    if followedByAssistant {
+                        return normalizedSteps.last?.completedAtMs ?? anchorTs
+                    }
+                    return finished != nil ? (explicitEnd ?? anchorTs) : nil
+                }()
+                let trace = ChatTurnTrace(
+                    turnID: turnID,
+                    segmentIndex: nextSegmentIndex,
+                    turnSequence: segSeq,
+                    steps: normalizedSteps,
+                    startedAtMs: pendingTraceStartTs ?? startedAtMs,
+                    completedAtMs: segCompletedAt,
+                    turnStatus: segStatus,
+                    hasFinalAnswer: followedByAssistant,
+                    revision: normalizedSteps.count
+                )
+                lastBuiltTrace = trace
+                timelineItems.append(.init(
+                    role: "trace",
+                    text: trace.summaryTitle,
+                    timestampMs: max(startedAtMs, pendingTraceStartTs ?? anchorTs),
+                    sequence: segSeq,
+                    clientID: nil,
+                    turnTrace: trace
+                ))
+                nextSegmentIndex += 1
+                pendingTraceSteps.removeAll()
+                pendingTraceStartTs = nil
+                pendingTraceSeq = nil
+            }
+
             for item in rawTurn["items"] as? [Object] ?? [] {
                 let itemType = item["type"] as? String
+                let rawItemID = item["id"] as? String
                 let itemTs = Self.parseTimestampMs(item["createdAt"] ?? item["created_at"] ?? item["completedAt"] ?? item["completed_at"])
                 if itemType == "userMessage" {
                     let content = item["content"] as? [Object] ?? []
@@ -1803,38 +1970,76 @@ final class StudioCLI: @unchecked Sendable {
                     let cleaned = Self.cleanUserMessage(rawText)
                     if cleaned != nil || (!images.isEmpty && rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                         let text = cleaned ?? ""
-                        parsedEntries.append(("user", chatSync ? text : String(text.prefix(12000)), itemTs,
-                                              (item["clientId"] as? String).flatMap(UUID.init(uuidString:)), images))
+                        let resolvedText = chatSync ? text : String(text.prefix(12000))
+                        let clientID = (item["clientId"] as? String).flatMap(UUID.init(uuidString:))
+                        parsedEntries.append(("user", resolvedText, itemTs, clientID, images, rawItemID))
+                        let imageOnly = resolvedText.isEmpty && !images.isEmpty
+                        if imageOnly { imageOnlyCount += 1 }
+                        let slot = imageOnly ? -imageOnlyCount : 0
+                        let ts = max(startedAtMs, itemTs ?? startedAtMs)
+                        timelineItems.append(.init(
+                            role: "user",
+                            text: resolvedText,
+                            timestampMs: ts,
+                            sequence: slot,
+                            clientID: clientID,
+                            imageNames: images,
+                            codexItemID: rawItemID
+                        ))
                     }
                 } else if itemType == "agentMessage", let rawText = item["text"] as? String {
                     let text = chatSync ? rawText : Self.stripRealtimeChannelPrefix(rawText)
-                    let role = item["phase"] as? String == "commentary" ? "progress" : "assistant"
-                    if !text.isEmpty && (chatSync || role != "progress") {
-                        parsedEntries.append((role, chatSync ? text : String(text.prefix(12000)), itemTs, nil, []))
+                    let isCommentary = item["phase"] as? String == "commentary"
+                    if isCommentary && !chatSync {
+                        continue
+                    }
+                    let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedText.isEmpty else { continue }
+                    let anchorTs = max(startedAtMs, itemTs ?? (startedAtMs + Int64(nextTimelineSeq)))
+                    flushPendingTrace(followedByAssistant: true, anchorTs: anchorTs)
+                    let seq = nextTimelineSeq
+                    nextTimelineSeq += 1
+                    let finalText = chatSync ? text : String(text.prefix(12000))
+                    parsedEntries.append(("assistant", finalText, itemTs, nil, [], rawItemID))
+                    timelineItems.append(.init(
+                        role: "assistant",
+                        text: finalText,
+                        timestampMs: anchorTs,
+                        sequence: seq,
+                        clientID: nil,
+                        imageNames: [],
+                        codexItemID: rawItemID
+                    ))
+                } else if chatSync {
+                    let normalized = CodexItemNormalizer.normalize(
+                        item,
+                        defaultStatus: defaultStepStatus,
+                        fallbackStartedAtMs: itemTs ?? startedAtMs,
+                        fallbackCompletedAtMs: explicitEnd
+                    )
+                    if case .traceStep(var step) = normalized.kind {
+                        step.detail = ChatTraceStep.trimOutput(step.detail, maxUTF8Bytes: 3_072)
+                        if pendingTraceSteps.isEmpty {
+                            pendingTraceStartTs = itemTs ?? step.startedAtMs ?? (startedAtMs + Int64(nextTimelineSeq))
+                            pendingTraceSeq = nextTimelineSeq
+                            nextTimelineSeq += 1
+                        }
+                        pendingTraceSteps.append(step)
                     }
                 }
             }
-            if !parsedEntries.isEmpty {
-                let completedAtMs = max(startedAtMs + Int64(parsedEntries.count), explicitEnd ?? (startedAtMs + 500))
-                var lineItems: [StudioCLIThreadSnapshot.LineItem] = []
-                var progressCount = 0
-                var imageOnlyCount = 0
-                for (seq, entry) in parsedEntries.enumerated() {
-                    // Preserve identifiers already cached by clients that only imported user and final messages.
-                    let isProgress = entry.role == "progress"
-                    let imageOnly = entry.text.isEmpty && !entry.imageNames.isEmpty
-                    if imageOnly { imageOnlyCount += 1 }
-                    let slot = imageOnly ? -imageOnlyCount : (isProgress ? progressCount : seq - progressCount - imageOnlyCount)
-                    if isProgress { progressCount += 1 }
-                    let defaultTs = entry.role == "user" || isProgress
-                        ? (startedAtMs + Int64(seq))
-                        : max(startedAtMs + Int64(seq) + 1, completedAtMs + Int64(seq))
-                    let ts = max(startedAtMs, entry.itemTs ?? defaultTs)
-                    lineItems.append(.init(role: entry.role, text: entry.text, timestampMs: ts, sequence: slot, clientID: entry.clientID, imageNames: entry.imageNames))
+            let captured = includeChanges ? StudioTurnPatch.load(thread: threadID, turn: turnID) : nil
+            let patch = captured?.text ?? (includeChanges ? Self.savedPatch(rawTurn["items"] as? [Object] ?? []) : "")
+            if !parsedEntries.isEmpty || !pendingTraceSteps.isEmpty || !timelineItems.isEmpty || !patch.isEmpty || captured != nil {
+                let completedAtMs = max(startedAtMs + Int64(timelineItems.count + 1), explicitEnd ?? (startedAtMs + 500))
+                flushPendingTrace(followedByAssistant: false, anchorTs: completedAtMs)
+                var lineItems = timelineItems
+                if !patch.isEmpty || captured != nil {
+                    lineItems.append(.init(role: "changes", text: patch, timestampMs: completedAtMs, sequence: 0, clientID: nil, changeRevision: captured?.revision))
                 }
                 rollingClockMs = max(completedAtMs, lineItems.last?.timestampMs ?? completedAtMs) + 1
                 turns.append(.init(id: turnID, startedAtMs: startedAtMs, completedAtMs: completedAtMs,
-                                   finishedStatus: Self.finishedStatus(rawTurn), items: lineItems))
+                                   finishedStatus: finished, items: lineItems, trace: lastBuiltTrace))
             }
         }
         let resolvedUpdatedMs = max(threadUpdatedMs ?? 0, turns.last?.completedAtMs ?? 0)
@@ -1843,6 +2048,40 @@ final class StudioCLI: @unchecked Sendable {
             updatedAtMs: resolvedUpdatedMs > 0 ? resolvedUpdatedMs : nil,
             turns: turns
         )
+    }
+
+    private static func compactSnapshotTraceSteps(_ steps: [ChatTraceStep]) -> [ChatTraceStep] {
+        let maxTotalBytes = 26 * 1024
+        var result = steps
+        var totalBytes = result.reduce(0) { $0 + $1.title.utf8.count + $1.detail.utf8.count + 64 }
+        if totalBytes <= maxTotalBytes { return result }
+        for idx in result.indices where idx < max(0, result.count - 3) {
+            guard totalBytes > maxTotalBytes else { break }
+            let oldCount = result[idx].detail.utf8.count
+            if oldCount > 320 {
+                let clipped = String(result[idx].detail.prefix(240)) + "\n…"
+                result[idx].detail = clipped
+                totalBytes -= max(0, oldCount - clipped.utf8.count)
+            }
+        }
+        if result.count > 48 {
+            result = Array(result.prefix(12)) + Array(result.suffix(36))
+        }
+        return result
+    }
+
+    static func savedPatch(_ items: [Object]) -> String {
+        var patch = ""
+        for item in items where item["type"] as? String == "fileChange" && item["status"] as? String == "completed" {
+            for change in item["changes"] as? [Object] ?? [] {
+                guard let path = change["path"] as? String, let kind = change["kind"] as? Object,
+                      let type = kind["type"] as? String, let diff = change["diff"] as? String else { continue }
+                if !patch.isEmpty { patch += "\n" }
+                patch += ChatPatch.file(path: path, kind: type, destination: kind["move_path"] as? String, diff: ChatPatch.preview(diff))
+                if patch.utf8.count > ChatPatch.previewLimit { return ChatPatch.preview(patch) }
+            }
+        }
+        return patch
     }
 
     private static func finishedStatus(_ turn: Object) -> String? {
@@ -1898,6 +2137,7 @@ final class StudioCLI: @unchecked Sendable {
     /// If the owner exits before dispatch, resume the existing durable submission.
     /// Re-enqueuing or sending another turn/start here could run the task twice.
     private func recoverDesktopSubmission(queueID: String, clientID: UUID, resume: Object,
+                                          approve: ((ChatApproval) async -> Bool)?,
                                           ask: @escaping ([StudioCLIQuestion]) async -> [String: String]?) async throws {
         guard let thread = resume["threadId"] as? String else { return }
         var requests: [Object] = []
@@ -1935,7 +2175,7 @@ final class StudioCLI: @unchecked Sendable {
                     if Self.finishedStatus(turn) != nil { return }
                 } else if ContinuousClock.now >= startDeadline { return }
                 for request in requests {
-                    try await answer(request, thread: thread, turn: matchedTurn, ask: ask)
+                    try await answer(request, thread: thread, turn: matchedTurn, approve: approve, ask: ask)
                 }
                 requests.removeAll()
                 try await Task.sleep(for: .seconds(matchedTurn == nil ? 1 : 3))
@@ -1944,12 +2184,27 @@ final class StudioCLI: @unchecked Sendable {
         }
     }
 
-    private func answer(_ msg: Object, thread: String, turn: String?,
+    private func answer(_ msg: Object, thread: String, turn: String?, approve: ((ChatApproval) async -> Bool)?,
                         ask: @escaping ([StudioCLIQuestion]) async -> [String: String]?) async throws {
         guard let id = msg["id"] else { return }
-        guard let turn, msg["method"] as? String == "item/tool/requestUserInput",
-              let data = msg["params"] as? Object, data["threadId"] as? String == thread,
-              data["turnId"] as? String == turn, let raw = data["questions"] as? [Object] else { try unsupported(id); return }
+        guard let turn, let method = msg["method"] as? String, let data = msg["params"] as? Object,
+              data["threadId"] as? String == thread, data["turnId"] as? String == turn else { try unsupported(id); return }
+        if ["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].contains(method) {
+            let rights = data["permissions"] as? Object ?? [:]
+            let isGrant = method == "item/permissions/requestApproval"
+            let title = isGrant ? "Codex 请求额外权限" : method.contains("commandExecution") ? "Codex 请求执行命令" : "Codex 请求修改文件"
+            var details = data
+            for key in ["threadId", "turnId", "startedAtMs", "itemId", "approvalId"] { details.removeValue(forKey: key) }
+            let bytes = try JSONSerialization.data(withJSONObject: details, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            let decisions = data["availableDecisions"] as? [Any]
+            let canAccept = decisions?.contains(where: { $0 as? String == "accept" }) ?? true
+            let accepted = canAccept && bytes.count <= 12_000 && !details.isEmpty
+                ? await approve?(ChatApproval(title: title, detail: String(decoding: bytes, as: UTF8.self))) == true : false
+            let response: Object = isGrant ? ["permissions": accepted ? rights : [:], "scope": "turn"] : ["decision": accepted ? "accept" : "decline"]
+            try send(["id": id, "result": response])
+            return
+        }
+        guard method == "item/tool/requestUserInput", let raw = data["questions"] as? [Object] else { try unsupported(id); return }
         let questions: [StudioCLIQuestion] = raw.compactMap { q in
             guard q["isSecret"] as? Bool != true, let key = q["id"] as? String, let text = q["question"] as? String else { return nil }
             return .init(id: key, text: text, choices: (q["options"] as? [Object] ?? []).compactMap { $0["label"] as? String })
@@ -1958,11 +2213,14 @@ final class StudioCLI: @unchecked Sendable {
         try send(["id": id, "result": ["answers": answers.mapValues { ["answers": [$0]] }]])
     }
 
-    func turn(directory: URL, thread: String?, prompt: String, model: String?, effort: String?, channel: String = "微信",
+    func turn(directory: URL, thread: String?, prompt: String, model: String?, effort: String?, channel: String = "ForConnect",
               title: String? = nil,
-              imagePaths: [String] = [], desktop: StudioDesktopContinuation? = nil,
+              imagePaths: [String] = [], audioPaths: [String] = [], desktop: StudioDesktopContinuation? = nil,
+              clientMessageID: UUID? = nil, useHostConfig: Bool = false,
               onDesktopSubmitted: ((String) async -> Void)? = nil,
               onTurnStarted: ((String, String) async -> Void)? = nil,
+              onDiff: ((String, String, StudioTurnPatch) async -> Void)? = nil,
+              approve: ((ChatApproval) async -> Bool)? = nil,
               ask: @escaping ([StudioCLIQuestion]) async -> [String: String]?) async -> StudioCLIResult {
         var result = StudioCLIResult()
         do {
@@ -1975,20 +2233,40 @@ final class StudioCLI: @unchecked Sendable {
                 }
             }
             try initialize()
-            let defaults = desktop == nil ? nil : (try? Self.resolveConfigState(fetchUserConfig(), models: []))
-            let model = defaults?.selectedModel ?? model
-            let effort = defaults?.selectedEffort ?? effort
-            var startParams: Object = ["cwd":directory.path,"approvalPolicy":"never","sandbox":"workspace-write",
-                                       "threadSource":"user",
+            let defaults = useHostConfig || desktop != nil ? try configDocument(in: directory).values : nil
+            let model = useHostConfig ? defaults?["model"] as? String : model
+            let effort = useHostConfig ? defaults?["model_reasoning_effort"] as? String : effort
+            var startParams: Object = ["cwd":directory.path, "threadSource":"user",
                                        "developerInstructions":"通过\(channel)与用户交互。需要用户决定时使用 request_user_input，提供简明的编号候选项。"]
+            if let defaults {
+                if let profile = defaults["default_permissions"] as? String { startParams["permissions"] = profile }
+                else { startParams["sandbox"] = defaults["sandbox_mode"] as? String }
+                if let policy = defaults["approval_policy"], !(policy is NSNull) { startParams["approvalPolicy"] = policy }
+            } else {
+                startParams["approvalPolicy"] = "never"
+                startParams["sandbox"] = "workspace-write"
+            }
             if let model { startParams["model"] = model }
             if let effort, !effort.isEmpty { startParams["config"] = ["model_reasoning_effort": effort] }
             var inputItems: [Object] = []
             if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 inputItems.append(["type": "text", "text": prompt, "text_elements": []])
             }
-            for path in imagePaths where !path.isEmpty {
-                inputItems.append(["type": "localImage", "path": path])
+            if !imagePaths.isEmpty || !audioPaths.isEmpty {
+                let models = try fetchModelsAfterInitialize()
+                let selected = models.first { $0.id == model } ?? models.first(where: \.isDefault)
+                var references: [String] = []
+                for path in imagePaths {
+                    if selected?.supportsImageInput != false { inputItems.append(["type": "localImage", "path": path]) }
+                    else { references.append(path) }
+                }
+                for path in audioPaths {
+                    if selected?.inputModalities?.contains("audio") == true { inputItems.append(["type": "localAudio", "path": path]) }
+                    else { references.append(path) }
+                }
+                if !references.isEmpty {
+                    inputItems.append(["type": "text", "text": "用户上传了文件到本机：\n" + references.map { "- " + $0 }.joined(separator: "\n"), "text_elements": []])
+                }
             }
             if inputItems.isEmpty {
                 inputItems.append(["type": "text", "text": "请查看上传的附件。", "text_elements": []])
@@ -2024,7 +2302,7 @@ final class StudioCLI: @unchecked Sendable {
                         result.desktopDelivery = delivery
                         if case .submitted(let queueID) = delivery {
                             await onDesktopSubmitted?(delivery.message)
-                            try? await recoverDesktopSubmission(queueID: queueID, clientID: desktop.messageID, resume: resumeParams, ask: ask)
+                            try? await recoverDesktopSubmission(queueID: queueID, clientID: desktop.messageID, resume: resumeParams, approve: approve, ask: ask)
                         }
                         return result
                     }
@@ -2040,18 +2318,25 @@ final class StudioCLI: @unchecked Sendable {
                 _ = try? call("thread/name/set", ["threadId": active, "name": title])
             }
             var turn: Object = ["threadId": active, "input": inputItems]
-            if let desktop { turn["clientUserMessageId"] = desktop.messageID.uuidString }
+            if let message = clientMessageID ?? desktop?.messageID { turn["clientUserMessageId"] = message.uuidString }
             if let model { turn["model"] = model }; if let effort { turn["effort"] = effort }
             let accepted = try call("turn/start",turn)
             guard let turnID = (accepted["turn"] as? Object)?["id"] as? String else { throw CocoaError(.fileReadUnknown) }
             result.turnID = turnID
-            if desktop != nil { await onTurnStarted?(active, turnID) }
+            await onTurnStarted?(active, turnID)
             var fallback = ""
+            var changeRevision = 0
             while true {
                 let msg = try read(), data = msg["params"] as? Object ?? [:]
                 let method = msg["method"] as? String
                 if msg["id"] != nil, method != nil {
-                    try await answer(msg, thread: active, turn: turnID, ask: ask)
+                    try await answer(msg, thread: active, turn: turnID, approve: approve, ask: ask)
+                } else if method == "turn/diff/updated", data["threadId"] as? String == active, data["turnId"] as? String == turnID,
+                          useHostConfig, let patch = data["diff"] as? String {
+                    changeRevision += 1
+                    let snapshot = StudioTurnPatch(text: ChatPatch.preview(patch), revision: changeRevision)
+                    try? snapshot.save(thread: active, turn: turnID)
+                    await onDiff?(active, turnID, snapshot)
                 } else if method == "item/completed", data["threadId"] as? String == active, data["turnId"] as? String == turnID,
                           let item = data["item"] as? Object, item["type"] as? String == "agentMessage", let text = item["text"] as? String {
                     if item["phase"] as? String != "commentary" { fallback = String(text.prefix(32000)) }

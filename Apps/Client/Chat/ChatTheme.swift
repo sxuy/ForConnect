@@ -565,17 +565,18 @@ struct ChatScrollKeeper: UIViewRepresentable {
     var snapToken: UInt64
     var animateToken: UInt64
     var viewportHeight: CGFloat
+    var autoFollowGrowth: Bool = true
 
     func makeUIView(context: Context) -> ChatScrollProbeView {
         let view = ChatScrollProbeView()
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
-        view.apply(snapToken: snapToken, animateToken: animateToken, viewportHeight: viewportHeight)
+        view.apply(snapToken: snapToken, animateToken: animateToken, viewportHeight: viewportHeight, autoFollowGrowth: autoFollowGrowth)
         return view
     }
 
     func updateUIView(_ uiView: ChatScrollProbeView, context: Context) {
-        uiView.apply(snapToken: snapToken, animateToken: animateToken, viewportHeight: viewportHeight)
+        uiView.apply(snapToken: snapToken, animateToken: animateToken, viewportHeight: viewportHeight, autoFollowGrowth: autoFollowGrowth)
     }
 }
 
@@ -588,6 +589,7 @@ final class ChatScrollProbeView: UIView {
     private var lastAnimateToken: UInt64 = 0
     private var forceBottomUntil: CFTimeInterval = 0
     private var followingTail = true
+    private var autoFollowGrowth = true
     private var isAdjusting = false
     private var lastBoundsSize: CGSize = .zero
     private var lastContentHeight: CGFloat = 0
@@ -602,8 +604,9 @@ final class ChatScrollProbeView: UIView {
         attachIfNeeded()
     }
 
-    func apply(snapToken: UInt64, animateToken: UInt64, viewportHeight: CGFloat) {
+    func apply(snapToken: UInt64, animateToken: UInt64, viewportHeight: CGFloat, autoFollowGrowth: Bool = true) {
         attachIfNeeded()
+        self.autoFollowGrowth = autoFollowGrowth
         // UIKit does not consistently issue a bounds KVO notification when
         // SwiftUI resizes this scroll view during keyboard layout.
         let resized = lastViewportHeight > 0 && abs(viewportHeight - lastViewportHeight) > 0.5
@@ -665,7 +668,7 @@ final class ChatScrollProbeView: UIView {
             self.lastContentHeight = newH
             let oldMaxY = self.maxOffsetY(for: sv, contentHeight: oldH, boundsHeight: sv.bounds.height)
             let wasNearBottom = (oldMaxY - sv.contentOffset.y) <= 44
-            self.handleGeometryMutation(sv, shouldKeepBottom: wasNearBottom && newH > oldH)
+            self.handleGeometryMutation(sv, shouldKeepBottom: self.autoFollowGrowth && wasNearBottom && newH > oldH)
         }
 
         boundsObs = sv.observe(\.bounds, options: [.old, .new]) { [weak self] sv, change in

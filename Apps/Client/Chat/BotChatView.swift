@@ -17,6 +17,7 @@ struct BotChatView: View {
     @State private var awaitingSince: Date?
     @State private var renderedRoom: UUID?
     @State private var showModels = false
+    @State private var showGit = false
     @State private var showTopics = false
     @State private var topicAction: (() -> Void)?
     @State private var showMenu = false
@@ -62,6 +63,9 @@ struct BotChatView: View {
             )
         }
         .terminalSheet(chat, isPresented: $showModels) { CodexModelSettingsView(chat: chat) }
+        .terminalSheet(chat, isPresented: $showGit) {
+            if let scope = chat.workspaceScope { ChatGitView(chat: chat, scope: scope) }
+        }
         .terminalSheet(chat, isPresented: $showTopics, onDismiss: { topicAction?(); topicAction = nil }) { topicSheet }
         .terminalSheet(chat, isPresented: $showAttachments) {
             ChatAttachmentSheet(
@@ -76,6 +80,17 @@ struct BotChatView: View {
         }
         .terminalSheet(chat, isPresented: $dialing) { DialSheet(chat: chat) }
         .terminalSheet(chat, isPresented: Binding(get: { chat.historyProject != nil }, set: { if !$0 { chat.historyProject = nil } })) { historySheet }
+        .terminalSheet(
+            chat,
+            isPresented: Binding(
+                get: { chat.activeSideChat != nil },
+                set: { if !$0 { chat.activeSideChat = nil } }
+            )
+        ) {
+            if let side = chat.activeSideChat {
+                sideChatSheet(side)
+            }
+        }
         .alert("ForConnect", isPresented: Binding(get: { chat.notice != nil }, set: { if !$0 { chat.notice = nil } })) {
             Button("好") { chat.notice = nil }
         } message: { Text(chat.notice ?? "") }
@@ -98,7 +113,17 @@ struct BotChatView: View {
 
     private var room: some View {
         VStack(spacing: 0) {
+            liveStatusBanners
             messages
+                .overlay {
+                    if showMenu {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.snappy(duration: 0.18)) { showMenu = false }
+                            }
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if !activeOverlayCommands.isEmpty {
                         commandPopup(items: activeOverlayCommands)
@@ -107,6 +132,8 @@ struct BotChatView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+            ChatApprovalBar(chat: chat)
+            queueStrip
             inputBar
         }
         .overlay {
@@ -140,6 +167,9 @@ struct BotChatView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
+                    Button { openGit() } label: { Image(systemName: "arrow.triangle.branch") }
+                        .disabled(!chat.ready || chat.workspaceScope == nil)
+                        .accessibilityLabel("Git 工作区")
                     Button { quickDial() } label: {
                         Image(systemName: feed.active ? "phone.fill" : "phone")
                             .font(.system(size: 17, weight: .semibold))
@@ -167,12 +197,50 @@ struct BotChatView: View {
 
     private var roomSubtitle: String? {
         if feed.active { return "语音通话中" }
+        if chat.isCurrentTurnRunning { return "Codex 执行中…" }
         if awaitingSince != nil { return "正在输入…" }
         if desktopActive && model.selected?.id == host.id { return "视频通话中" }
         if let projectName, projectName != roomTitle { return projectName }
         return nil
     }
-    private var subtitleAccent: Bool { feed.active || awaitingSince != nil || (desktopActive && model.selected?.id == host.id) }
+    private var subtitleAccent: Bool { feed.active || chat.isCurrentTurnRunning || awaitingSince != nil || (desktopActive && model.selected?.id == host.id) }
+
+    @ViewBuilder private var liveStatusBanners: some View {
+        let settings = chat.currentRoomSettings
+        let goalText = settings?.goalText ?? ""
+        let isPlanMode = settings?.isPlanMode == true
+        if isPlanMode || !goalText.isEmpty {
+            ChatThreadGoalBanner(
+                goalText: goalText,
+                goalStatus: settings?.goalStatus,
+                isPlanMode: isPlanMode,
+                onClearGoal: goalText.isEmpty ? nil : {
+                    chat.performSlashAction(.init(command: .goalClear))
+                },
+                onExitPlan: isPlanMode ? {
+                    chat.performSlashAction(.init(command: .plan, argument: "off"))
+                } : nil
+            )
+        }
+    }
+
+    @ViewBuilder private var queueStrip: some View {
+        let queue = chat.currentQueuedItems
+        if !queue.isEmpty {
+            ChatQueueStripView(
+                items: queue,
+                onDeleteItem: { item in
+                    chat.performQueueAction(.init(action: .delete, submissionID: item.id))
+                },
+                onMoveUp: { index in
+                    guard index > 0, index < queue.count else { return }
+                    var ids = queue.map(\.id)
+                    ids.swapAt(index, index - 1)
+                    chat.performQueueAction(.init(action: .reorder, orderedIDs: ids))
+                }
+            )
+        }
+    }
 
     private var items: [ChatTimelineEntry] {
         let videos = log.entries(for: hostID)
@@ -221,18 +289,11 @@ struct BotChatView: View {
                     ChatScrollKeeper(
                         snapToken: snapScrollToken,
                         animateToken: animateScrollToken,
-                        viewportHeight: outerGeo.size.height
+                        viewportHeight: outerGeo.size.height,
+                        autoFollowGrowth: chat.isCurrentTurnRunning || awaitingSince != nil
                     )
                 )
             }
-            .contentShape(Rectangle())
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    if showMenu {
-                        withAnimation(.snappy(duration: 0.18)) { showMenu = false }
-                    }
-                }
-            )
             .modifier(ChatHistoryScroll(chat: chat))
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
@@ -313,6 +374,19 @@ struct BotChatView: View {
             .padding(.bottom, 6)
         case .line(let line, let tail):
             switch line.role {
+            case "trace":
+                if let trace = line.turnTrace {
+                    HStack(spacing: 0) {
+                        ChatTurnTraceView(
+                            trace: trace,
+                            manualExpanded: chat.traceManualExpansion[trace.expansionKey],
+                            onToggle: { chat.toggleTraceExpansion(turnID: trace.expansionKey, trace: trace) }
+                        )
+                        Spacer(minLength: 36)
+                    }
+                    .padding(.vertical, 3)
+                }
+            case "changes": ChatChangesButton(line: line, chat: chat).padding(.vertical, 4)
             case "system": ServiceCapsule(text: line.text).padding(.vertical, 3)
             case "call":
                 CallCard(
@@ -327,7 +401,14 @@ struct BotChatView: View {
                 MessageBubble(
                     line: line,
                     tail: tail,
-                    resolveAttachment: { chat.attachmentFileURL($0) }
+                    resolveAttachment: { chat.attachmentFileURL($0) },
+                    fetchAttachment: chat.ready && chat.supportsWorkspaceTools ? { id in
+                        guard let scope = chat.workspaceScope else { return }
+                        do {
+                            try await model.fetchChatAttachment(id, in: scope, from: host)
+                            chat.toast = "已保存到「已接收文件」"
+                        } catch { chat.toast = error.localizedDescription }
+                    } : nil
                 )
                 .padding(.bottom, tail ? 6 : 0)
             }
@@ -482,6 +563,8 @@ struct BotChatView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("附件与通话")
 
+            let isRunning = chat.isCurrentTurnRunning
+            let hasDraft = !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             TextField("输入消息", text: draftBinding, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($focused)
@@ -496,13 +579,26 @@ struct BotChatView: View {
                     }
                 }
 
-            if !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if hasDraft {
                 Button(action: send) {
                     Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                         .frame(width: 34, height: 34).background(ChatTheme.accent, in: Circle())
                 }
                 .buttonStyle(.plain).accessibilityLabel("发送")
                 .disabled(chat.draft.utf8.count > 16000)
+            }
+            if isRunning {
+                Button {
+                    chat.interruptTurn()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.red, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("停止当前轮次")
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 7)
@@ -537,7 +633,9 @@ struct BotChatView: View {
         }
         guard text.utf8.count <= 16000 else { return }
         chat.post(text)
-        awaitingSince = Date()
+        if !chat.isCurrentTurnRunning {
+            awaitingSince = Date()
+        }
     }
 
     private func openTerminalSession(_ initialCommand: String?) {
@@ -573,15 +671,123 @@ struct BotChatView: View {
             let currentProject = projectName ?? "未选择"
             let currentRoom = roomName ?? "未打开会话"
             _ = chat.appendLocalCommandNotice("项目：\(currentProject) · 会话：\(currentRoom) · 语音：\(chat.voiceConfig.statusTitle)")
-        case .diff:
-            openTerminalSession("git status -s && git diff --stat")
-        case .model, .effort:
+        case .diff, .git:
+            openGit()
+        case .model, .effort, .permissions:
             focused = false
             showModels = true
         case .cancel:
             awaitingSince = nil
+            if chat.isCurrentTurnRunning {
+                chat.interruptTurn()
+            }
             _ = chat.appendLocalCommandNotice("已取消本机等待状态。")
+        case .plan:
+            chat.performSlashAction(.init(command: .plan, argument: argument.isEmpty ? nil : argument))
+        case .goal:
+            let lower = argument.lowercased()
+            if lower == "clear" || lower == "清除" || lower == "off" {
+                chat.performSlashAction(.init(command: .goalClear))
+            } else if !argument.isEmpty {
+                chat.performSlashAction(.init(command: .goalSet, argument: argument))
+            } else {
+                chat.updateDraft("/goal ", immediate: true)
+                focused = true
+            }
+        case .compact:
+            chat.performSlashAction(.init(command: .compact))
+        case .fork:
+            chat.performSlashAction(.init(command: .fork))
+        case .review:
+            chat.performSlashAction(.init(command: .review, argument: argument.isEmpty ? nil : argument))
+        case .side:
+            if !argument.isEmpty {
+                chat.performSlashAction(.init(command: .side, argument: argument))
+            } else {
+                chat.updateDraft("/side ", immediate: true)
+                focused = true
+            }
+        case .worktree:
+            if let project = chat.project ?? chat.projects.first?.id {
+                chat.openNewWorktreeRoom(project: project, branch: argument.isEmpty ? nil : argument)
+            } else {
+                showTopics = true
+            }
         }
+    }
+
+    private func sideChatSheet(_ reply: ChatSideChatReply) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("旁路提问")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(reply.question)
+                            .font(.body.weight(.medium))
+                            .textSelection(.enabled)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    if let trace = reply.trace, !trace.steps.isEmpty {
+                        ChatTurnTraceView(
+                            trace: trace,
+                            manualExpanded: chat.traceManualExpansion[trace.expansionKey],
+                            onToggle: { chat.toggleTraceExpansion(turnID: trace.expansionKey, trace: trace) }
+                        )
+                    }
+
+                    if let error = reply.error, !error.isEmpty {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text("Codex 旁路回答")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                if reply.isStreaming {
+                                    ProgressView().controlSize(.mini)
+                                }
+                            }
+                            if reply.answer.isEmpty && reply.isStreaming {
+                                Text("正在思考中…")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(verbatim: reply.answer)
+                                    .font(.body)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                .padding()
+            }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("/side 旁路问答")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { chat.activeSideChat = nil }
+                }
+            }
+        }
+    }
+
+    private func openGit() {
+        guard chat.ready, chat.workspaceScope != nil else { chat.toast = "请先连接主机并打开项目会话。"; return }
+        guard chat.supportsWorkspaceTools else { chat.toast = "请更新 Mac 上的 ForConnect Host 以使用 Git 面板。"; return }
+        focused = false
+        showGit = true
     }
 
     private func quickDial() {
@@ -628,7 +834,16 @@ struct BotChatView: View {
                             Button {
                                 topicAction = { chat.open(room: UUID(uuidString: room.id)) }; showTopics = false
                             } label: {
-                                Label(room.name, systemImage: room.id == chat.room?.uuidString ? "bubble.left.fill" : "bubble.left")
+                                HStack(spacing: 8) {
+                                    Label(room.name, systemImage: room.id == chat.room?.uuidString ? "bubble.left.fill" : "bubble.left")
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if chat.isRoomRunning(roomID: UUID(uuidString: room.id), threadID: nil) {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .tint(ChatTheme.accent)
+                                    }
+                                }
                             }
                             .swipeActions {
                                 if let id = UUID(uuidString: room.id) {
@@ -678,7 +893,7 @@ struct SyncedUserContent {
 
     init(_ line: ChatLine) {
         text = line.text
-        guard line.role == "user" else { return }
+        guard line.role == "user", line.attachment?.transferID == nil else { return }
         let remotePhotos = line.attachment.flatMap {
             $0.kind == "photo" && ($0.localFiles ?? []).isEmpty ? $0.names : nil
         } ?? []
@@ -780,6 +995,8 @@ struct MessageBubble: View {
     let line: ChatLine
     let tail: Bool
     var resolveAttachment: ((String) -> URL?)? = nil
+    var fetchAttachment: ((UUID) async -> Void)? = nil
+    @State private var downloading = false
     @Environment(\.colorScheme) private var scheme
     private var outgoing: Bool { line.role == "user" }
 
@@ -798,6 +1015,12 @@ struct MessageBubble: View {
                 if let attachment = line.attachment,
                    attachment.kind != "photo" || !(attachment.localFiles ?? []).isEmpty || content.badges.isEmpty {
                     attachmentContent(attachment)
+                }
+                if let id = line.attachment?.transferID, line.delivery != .sending, (line.attachment?.localFiles ?? []).isEmpty, let fetchAttachment {
+                    Button(downloading ? "正在取回…" : "取回附件", systemImage: "arrow.down.circle") {
+                        downloading = true
+                        Task { await fetchAttachment(id); downloading = false }
+                    }.buttonStyle(.bordered).disabled(downloading)
                 }
                 ForEach(Array(content.badges.enumerated()), id: \.offset) { _, badge in
                     Label(badge.name, systemImage: badge.image ? "photo" : "doc")

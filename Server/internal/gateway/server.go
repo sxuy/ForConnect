@@ -15,7 +15,6 @@ import (
 	"log"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -58,7 +57,6 @@ type ICEServer struct {
 }
 type peer struct {
 	ctx      context.Context
-	imOnline atomic.Int64
 	device   Device
 	endpoint string
 	conn     *websocket.Conn
@@ -67,8 +65,6 @@ type peer struct {
 type Server struct {
 	voipHTTP                  *http.Client
 	voipTopic                 string
-	IM                        *imGateway
-	imContext                 context.Context
 	AllowHostRequests         bool
 	AllowSelfHostRegistration bool
 	Store                     *Store
@@ -88,11 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if s.IM != nil {
-			w.Write([]byte(`{"status":"ok","protocol":2,"imVersion":1}`))
-		} else {
-			w.Write([]byte(`{"status":"ok","protocol":2}`))
-		}
+		w.Write([]byte(`{"status":"ok","protocol":2}`))
 	})
 	mux.HandleFunc("POST /v2/pairing/resolve", s.resolvePairing)
 	mux.HandleFunc("GET /v2/ws", s.socket)
@@ -259,9 +251,6 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	}()
 	readyICE := s.ice(d.ID, p.endpoint)
 	ready := Message{Type: "ready", Device: &d, ICE: readyICE}
-	if s.IM != nil && d.Role == "host" && p.endpoint == "desktop" {
-		ready.Counts = map[string]int64{"imVersion": 1}
-	}
 	if err = write(ctx, c, ready); err != nil {
 		return
 	}
@@ -336,11 +325,6 @@ func (s *Server) handle(p *peer, m Message) bool {
 	switch m.Type {
 	case "voipRegister", "voipCall":
 		return s.voip(p, d, m)
-	case "imSetup", "imRevoke", "imReady", "imProgress", "imReply", "imPin":
-		if s.IM == nil {
-			return enqueue(p, Message{Type: "imStatus", Detail: "网关尚未启用消息调度"})
-		}
-		return s.IM.handle(p, m)
 	case "invite":
 		if len(m.Payload) > 0 {
 			if d.Role != "host" {
